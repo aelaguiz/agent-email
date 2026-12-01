@@ -124,6 +124,24 @@ def save_record(account, kind, result):
         pass
 
 
+def require_owner_from(args, account, settings):
+    if len(args) < 2 or args[0] != "gmail" or args[1] not in HELPERS or flag_values(args, "--from"):
+        return
+    if not (os.environ.get("CLAUDE_CODE_SESSION_ID") or os.environ.get("CODEX_THREAD_ID")
+            or os.environ.get("ANTIGRAVITY_CONVERSATION_ID")):
+        return
+    if account not in (settings.get("owner_accounts") or {}):
+        return
+    owners = {a.lower() for a in settings.get("owner_addresses") or []}
+    sent_to = [a.lower() for _, a in getaddresses(flag_values(args, "--to", "--cc", "--bcc"))]
+    if sent_to and set(sent_to) <= owners:
+        return
+    default_from = (settings.get("owner_default_from") or {}).get(account)
+    hint = f" (without --from, Gmail sends from its default alias {default_from})" if default_from else ""
+    die(f"gws-{account}: pass --from <address> explicitly when sending from an owner account{hint}. "
+        "Use the exact From address on the approved card.")
+
+
 def main():
     args = sys.argv[1:]
     settings = load("config.json")
@@ -140,6 +158,7 @@ def main():
             f"Send with `agent-email send`, which goes out from there under your name, and read what reached you "
             f"with `agent-email read`.")
     env = google_env(account, grant, settings)
+    require_owner_from(args, account, settings)
     kind = send_kind(args)
     if not kind:
         os.execve(real, [real] + args, env)

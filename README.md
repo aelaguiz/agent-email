@@ -54,6 +54,7 @@ make verify_install
 | `machines` | Each machine's name and ssh route, for `accounts --fleet`. |
 | `agent_domain` | The domain of agent mailboxes: account `chief` is `chief@<agent_domain>`. |
 | `owner_accounts` | Your own accounts, by grant name. Agents never get these as a mailbox. A value is an agent address on that account, such as your plus address, for mail going only to you. |
+| `owner_default_from` | Optional Gmail default From aliases by grant name, shown when an agent must pass `--from` explicitly. |
 | `default_account` | The owner account bare `gws` uses. `GWS_PROFILE` picks another of `owner_accounts`. |
 | `start_command` | What starts a new session. |
 | `agent_repos` | Repositories whose `.agent-identities.json` maps folders to agent names. |

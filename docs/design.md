@@ -17,15 +17,13 @@ Each machine keeps its own records in `~/.agent-email/`. Gmail is the only thing
 
 **The shape.** `agent-email send` and `reply` always send HTML, built by `compose.py` from the agent's light Markdown (or its own HTML): an optional label saying what kind of email it is, the body, and a sign-off with the sender's name. Plain text never goes out, because Gmail re-wraps it at about 69 characters on the way, so on a phone every line breaks twice (seen November 11, 2026 on every plain-text agent email in the owner's inbox). Lines inside a paragraph or list item are joined, a link alone on its line becomes a button, and the subject is collapsed to one line.
 
-Agents already send through a `gws-*` command, so that's where the capture goes. They don't have to adopt anything.
-
-`gws-account` looks at its arguments. Anything that isn't a send becomes the real `gws` by `exec`, with no change in behavior. A send (`gmail +send`, `+reply`, `+reply-all`, `+forward`, `users messages send`, `users drafts send`) runs as a child, so the Gmail id it prints can be kept. Drafts and dry runs send nothing, so they're skipped.
+A send (`gmail +send`, `+reply`, `+reply-all`, `+forward`, `users messages send`, `users drafts send`) runs as a child so `gws-account` can record the Gmail ID. Commands that pass the wrapper's checks and send no mail, including drafts and dry runs, go straight to `gws` via `exec`.
 
 After a send, it starts `agent-email record` detached. That writes a send record with what approvals' delivery code needs: runtime, session id, working folder and Herdr pane, all read from the session's own environment. It then adds the label `agent-email/from-<machine>` to the sent email. The email has already gone by then, so nothing here can fail a send. A label that fails is flagged in the record, and the listener retries it.
 
 A send with no session behind it, such as a script run by a scheduler, gets a record but no label.
 
-**The sender line.** Inside an agent session, `gws-account` adds `--from "<agent name> <mailbox>"`, using the name the session commits under, so a shared mailbox still shows who wrote each email. It leaves generic names alone, and it never touches the owner's own accounts, where an agent may be writing to someone else in his name. The one exception is an owner account with an agent address set, such as a plus address, and then only for mail going solely to the owner: that puts his reply at an address the listener can watch without reading the rest of his mailbox.
+**The sender line.** Inside an agent session, Gmail helpers on an owner account require an explicit `--from`, including drafts and dry runs. Mail addressed explicitly and solely to the owner may omit it. When an agent sends without `--from`, `gws-account` uses the name the session commits under to add `--from "<agent name> <mailbox>"` on shared mailboxes if the name is specific to the agent. For mail going solely to the owner, it can use the agent address configured on the owner account so the listener can receive the reply.
 
 ## Which machine owns a reply
 

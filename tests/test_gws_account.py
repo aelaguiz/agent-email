@@ -150,16 +150,55 @@ def test_an_explicit_from_is_kept(world):
     assert called(world).count("--from") == 1 and "x@y.z" in called(world)
 
 
-def test_the_owners_own_account_is_never_rewritten(world):
-    run(world, "gws-fc", "gmail", "+send", "--to", "owner@example.com", **session())
-    assert "--from" not in called(world)
+def test_an_owner_account_allows_mail_only_to_the_owner_without_from(world):
+    r = run(world, "gws-fc", "gmail", "+send", "--to", "owner@example.com", **session())
+    assert r.returncode == 0 and called(world) == "gmail +send --to owner@example.com"
 
 
 def test_an_owner_account_with_an_agent_address_uses_it_only_for_mail_to_the_owner(world):
+    r = run(world, "gws-side", "gmail", "+send", "--to", "merchant@example.org", **session())
+    assert r.returncode == 78 and not (world / "called").exists()
+
     run(world, "gws-side", "gmail", "+send", "--to", "owner@example.org", **session())
     assert "owner+agent@example.org" in called(world)
-    run(world, "gws-side", "gmail", "+send", "--to", "merchant@shop.com", **session())
-    assert "--from" not in called(world)
+
+    r = run(world, "gws-side", "gmail", "+send", "--to", "merchant@example.org", "--from", "owner@example.org",
+            **session())
+    assert r.returncode == 0 and called(world) == "gmail +send --to merchant@example.org --from owner@example.org"
+
+
+@pytest.mark.parametrize("args", [
+    ("+reply", "--message-id", "m1", "--body", "hi"),
+    ("+reply", "--message-id", "m1", "--body", "hi", "--dry-run"),
+    ("+send", "--to", "ext@example.com", "--draft"),
+])
+def test_an_agent_using_an_owner_account_must_explicitly_pass_from(world, args):
+    r = run(world, "gws-fc", "gmail", *args, **session())
+    assert r.returncode == 78 and not (world / "called").exists()
+    assert ("gws-fc: pass --from <address> explicitly when sending from an owner account. "
+            "Use the exact From address on the approved card.") in r.stderr.splitlines()
+
+
+def test_an_owner_account_keeps_explicit_from_on_a_reply_dry_run(world):
+    r = run(world, "gws-fc", "gmail", "+reply", "--message-id", "m1", "--from", "owner@example.com", "--dry-run",
+            **session())
+    assert r.returncode == 0
+    assert called(world) == "gmail +reply --message-id m1 --from owner@example.com --dry-run"
+
+
+def test_bare_gws_shows_the_configured_default_alias_in_the_from_error(world):
+    cfg = world / ".agent-email" / "config.json"
+    s = json.loads(cfg.read_text())
+    s["owner_default_from"] = {"fc": "alias@example.com"}
+    cfg.write_text(json.dumps(s))
+    r = run(world, "gws", "gmail", "+send", "--to", "ext@example.com", CODEX_THREAD_ID="s1")
+    assert r.returncode == 78 and not (world / "called").exists()
+    assert "(without --from, Gmail sends from its default alias alias@example.com)" in r.stderr
+
+
+def test_an_owner_account_allows_external_mail_without_from_outside_an_agent_session(world):
+    r = run(world, "gws-fc", "gmail", "+send", "--to", "ext@example.com")
+    assert r.returncode == 0 and called(world) == "gmail +send --to ext@example.com"
 
 
 def test_an_agents_own_login_refuses_gmail_and_keeps_everything_else(world):
