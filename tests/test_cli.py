@@ -234,6 +234,26 @@ def test_repoint_sends_replies_for_a_saved_session_to_the_restored_one(home, mon
         cli.cmd_repoint(type("A", (), {"old": "new", "new": "old"}))      # "old" isn't running here
 
 
+def test_repoint_updates_seat_herdr_session_for_pod_member(home, monkeypatch, capsys):
+    from approvals import router, transcripts
+    from agent_email import records
+    monkeypatch.setattr(transcripts, "live_sessions", lambda runtime: [(7, "new", "/pods/paid/lead")] if runtime == "claude" else [])
+    monkeypatch.setattr(router, "find_pane_for_pid", lambda pid: ("cratejoy-pods", "w2:p3") if pid == 7 else None)
+    seat = {"pod_command": "/b/pod", "herdr_session": "pods", "pod": "paid", "copy": "lead"}
+    old = {"runtime": "claude", "session_id": "old", "cwd": "/pods/paid/lead", "herdr_session": "pods",
+           "herdr_pane": "w1:p1", "agent": "Paid lead", "seat": dict(seat)}
+    records.write(records.sent_path("paid-lead", "g1"), {"gmail_id": "g1", "reach": dict(old)})
+    records.save_inbound({"ref": "EM-r1", "reach": dict(old), "notified_at": None, "read_at": None})
+    cli.cmd_repoint(type("A", (), {"old": "old", "new": "new"}))
+    sent_reach = records.load_sent("paid-lead", "g1")["reach"]
+    wait_reach = records.load_inbound("EM-r1")["reach"]
+    assert sent_reach["herdr_session"] == "cratejoy-pods"
+    assert sent_reach["seat"]["herdr_session"] == "cratejoy-pods"
+    assert sent_reach["seat"]["pod"] == "paid"
+    assert wait_reach["herdr_session"] == "cratejoy-pods"
+    assert wait_reach["seat"]["herdr_session"] == "cratejoy-pods"
+
+
 def test_the_member_in_its_tab_reads_what_its_earlier_session_was_told_of_and_a_chat_in_its_folder_does_not(home, monkeypatch, capsys):
     from agent_email import records
     seat = {"pod_command": "/b/pod", "herdr_session": "pods", "pod": "growth", "copy": "lead"}

@@ -257,9 +257,12 @@ def cmd_repoint(a):
 
     def moved(reach):
         ids = [i for i in reach.get("earlier_ids", []) if i not in (a.new, a.old)] + [a.old]
-        return {**reach, "runtime": runtime, "session_id": a.new, "cwd": cwd or reach.get("cwd"), "herdr_session": hs,
-                "herdr_pane": pane, "herdr_workspace": pane.split(":")[0] if pane else None, "herdr_tab": None,
-                "earlier_ids": ids}
+        updated = {**reach, "runtime": runtime, "session_id": a.new, "cwd": cwd or reach.get("cwd"), "herdr_session": hs,
+                   "herdr_pane": pane, "herdr_workspace": pane.split(":")[0] if pane else None, "herdr_tab": None,
+                   "earlier_ids": ids}
+        if isinstance(reach.get("seat"), dict) and hs is not None:
+            updated["seat"] = {**reach["seat"], "herdr_session": hs}
+        return updated
     sent = waiting = 0
     with records.locked():
         for path in config.SENT.glob("*/*.json"):
