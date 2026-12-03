@@ -356,6 +356,45 @@ def test_a_label_that_failed_is_added_on_the_next_pass(home):
     assert not records.load_sent("chief", "sent1")["label_pending"]
 
 
+def test_label_id_reraises_gmail_error_when_label_still_missing():
+    from agent_email.google import Account, GmailError
+
+    acct = Account("dan", {"grants_dir": "/nonexistent"})
+
+    def fake_call(method, path, params=None, body=None):
+        if method == "GET" and path == "labels":
+            return {"labels": [{"name": "INBOX", "id": "INBOX"}]}
+        if method == "POST" and path == "labels":
+            raise GmailError("POST labels: 403 insufficientPermissions")
+        raise AssertionError((method, path))
+
+    acct.call = fake_call
+    try:
+        acct.label_id("agent-email/from-mini-4")
+        raise AssertionError("expected GmailError")
+    except GmailError as e:
+        assert "403" in str(e)
+
+
+def test_relabel_error_does_not_block_queue_pending(home):
+    l = make(home)
+    l.next_login_check = float("inf")
+    sent("sent1")
+    rec = records.load_sent("chief", "sent1")
+    rec["label_pending"] = True
+    records.write(records.sent_path("chief", "sent1"), rec)
+    l.fake.put("r1", s.DEFAULT_SENDER + s.h(Subject="Re: hi", **{"In-Reply-To": "<m1>"}), ["INBOX"])
+
+    def boom(message_id, name):
+        raise KeyError(name)
+
+    l.fake.add_label = boom
+    l.sweep()
+    item = only_item()
+    assert l.queue.get_nowait() == item["ref"]
+    assert records.load_sent("chief", "sent1")["label_pending"]
+
+
 class LoginAccount:
     def __init__(self, error=None):
         self.error = error

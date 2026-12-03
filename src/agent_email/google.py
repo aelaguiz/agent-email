@@ -92,9 +92,12 @@ class Account:
             try:
                 known[name] = self.call("POST", "labels", body={
                     "name": name, "labelListVisibility": "labelHide", "messageListVisibility": "hide"})["id"]
-            except GmailError:      # another machine made it first
+            except GmailError:      # another machine made it first, or this login lacks label scope
                 self._labels = None
-                return self.labels()[name]
+                known = self.labels()
+                if name not in known:
+                    raise
+                return known[name]
         return known[name]
 
     def label_names(self, label_ids):

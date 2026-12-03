@@ -443,6 +443,8 @@ class Listener:
                     records.write(records.sent_path(rec["account"], rec["gmail_id"]), rec)
                 except GmailError as e:
                     log.warning("%s: label still failing: %s", rec["gmail_id"], e)
+                except Exception:       # one bad label must never block queue_pending()
+                    log.exception("%s: label still failing", rec["gmail_id"])
 
     # ----- run -----
 
