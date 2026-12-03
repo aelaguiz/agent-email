@@ -38,6 +38,8 @@ def test_a_pod_members_new_email_goes_to_its_tab_and_waits_while_nothing_runs_th
     item = {"ref": "EM-1", "folder": "/b/pods/growth/lead", "agent_id": "growth-lead"}
     monkeypatch.setattr(deliver.pods, "in_folder", lambda folder: [])
     assert deliver.deliver(item, "notice").status == "waiting" and not told
+    monkeypatch.setattr(deliver.pods, "in_folder", lambda folder: [(dict(seat, copy="lead-2"), "claude", "s2", 12)])
+    assert deliver.deliver(item, "notice").status == "waiting" and not told
     monkeypatch.setattr(deliver.pods, "in_folder", lambda folder: [(seat, "claude", "s1", 11), (dict(seat, copy="lead-2"), "claude", "s2", 12)])
     assert deliver.deliver(item, "notice") == "told"
     assert (told[0]["session_id"], told[0]["herdr_pane"], told[0]["seat"]) == ("s1", "w2:p1", dict(seat, herdr_session="pods"))

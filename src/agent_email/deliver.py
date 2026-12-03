@@ -2,6 +2,7 @@
 been through real use: a pod member is told in its tab, whatever session runs there, and never resumed or started
 anywhere else. This adds what approvals never needs: starting a new session for an agent that isn't a pod member."""
 import os
+import re
 import shlex
 import time
 
@@ -117,7 +118,11 @@ def deliver(item, notice):
         # nothing runs there: a session started anywhere else would be a second copy of it.
         if not copies:
             return router.Result("waiting", "nothing is running in its tab")
-        seat, runtime, sid, pid = copies[0]
+        member_folder = os.path.basename(item["folder"].rstrip("/"))
+        first = next((c for c in copies if c[0].get("copy") == member_folder), None)
+        if first is None and any(re.fullmatch(rf"{re.escape(member_folder)}-\d+", c[0].get("copy") or "") for c in copies):
+            return router.Result("waiting", "first copy is not running in its tab")
+        seat, runtime, sid, pid = first or copies[0]
         hs, pane = router.find_pane_for_pid(pid) or (None, None)
         if not pane:
             return router.Result("retry", "couldn't find the pane its tab holds")
