@@ -1,13 +1,16 @@
 [Unit]
-Description=agent-email listener
+Description=agent-email listener for @AGENT_EMAIL_HOME@
 
 [Service]
 ExecStart=@BIN@ listen
 WorkingDirectory=@HOME@
 Environment=PATH=@PATH@
 Environment=HOME=@HOME@
+Environment=AGENT_EMAIL_HOME=@AGENT_EMAIL_HOME@
 Restart=always
 RestartSec=10
+StandardOutput=append:@AGENT_EMAIL_HOME@/logs/systemd.out.log
+StandardError=append:@AGENT_EMAIL_HOME@/logs/systemd.err.log
 
 [Install]
 WantedBy=default.target

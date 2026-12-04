@@ -81,17 +81,19 @@ def notice_for(item, s):
     return f'[Email] {owner} replied to "{subject}". Read it: agent-email read {ref}'
 
 
+def _system_env():
+    return {**os.environ, "AGENT_EMAIL_SYSTEM": "1", "AGENT_EMAIL_HOME": str(config.HOME)}
+
+
 def new_email(account, to, subject, text):
-    env = {**os.environ, "AGENT_EMAIL_SYSTEM": "1"}
     subprocess.run([os.path.expanduser(f"~/.local/bin/gws-{account}"), "gmail", "+send", "--to", to, "--subject", subject,
-                    "--body", text], env=env, capture_output=True, timeout=60, check=True)
+                    "--body", text], env=_system_env(), capture_output=True, timeout=60, check=True)
 
 
 def system_email(item, text):
     """A note to the owner in the thread, from the same mailbox. Run through gws so it looks like any other email."""
-    env = {**os.environ, "AGENT_EMAIL_SYSTEM": "1"}
     subprocess.run([os.path.expanduser(f"~/.local/bin/gws-{item['account']}"), "gmail", "+reply", "--message-id", item["gmail_id"],
-                    "--to", item["reply_to"], "--body", text], env=env, capture_output=True, timeout=60, check=True)
+                    "--to", item["reply_to"], "--body", text], env=_system_env(), capture_output=True, timeout=60, check=True)
 
 
 class Listener:
@@ -418,7 +420,7 @@ class Listener:
             except GmailError as e:
                 if "invalid_grant" in str(e):
                     dead.append(name)
-        path = config.ROOT / "dead-logins.json"
+        path = config.DEAD_LOGINS
         told = set(json.loads(path.read_text())) if path.exists() else set()
         fresh = [n for n in dead if n not in told]
         records.write(path, dead)
@@ -457,12 +459,14 @@ class Listener:
             self.stop.wait(self.s["poll_seconds"])
 
     def run(self):
-        log.info("listening on %s: %d mailboxes", self.me, len(self.watched()))
+        log.info("listening on %s (%s): %d mailboxes", self.me, config.launchd_label(), len(self.watched()))
         threading.Thread(target=self.worker, daemon=True).start()
         self.loop()
 
 
 def main():
+    if os.environ.get("AGENT_EMAIL_HOME"):
+        config.use(os.environ["AGENT_EMAIL_HOME"])
     config.LOGS.mkdir(parents=True, exist_ok=True)
     handler = logging.handlers.RotatingFileHandler(config.LOGS / "listener.log", maxBytes=5_000_000, backupCount=3)
     logging.basicConfig(level=logging.INFO, handlers=[handler, logging.StreamHandler()],

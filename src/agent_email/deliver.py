@@ -19,7 +19,7 @@ RUNTIMES = ("claude", "codex", "agy")
 
 def _use_our_settings():
     """Approvals reads its default Herdr session from its own config folder. Point it at ours."""
-    folder = config.ROOT / "approvals-settings"
+    folder = config.APPROVALS_SETTINGS
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "config.json").write_text('{"default_herdr_session": "%s"}' % herdr_session())
     approvals.config.use(folder)
@@ -77,7 +77,8 @@ def start_session(item, notice, sleep=time.sleep, clock=time.monotonic):
     folder = item["folder"]
     label = f"email-{item.get('agent_id') or 'agent'}"[:40]
     pane, tab, workspace = h.new_workspace(folder, label)
-    command = f"cd {shlex.quote(folder)} && AGENT_ID={shlex.quote(item.get('agent_id') or '')} {config.settings()['start_command']}"
+    env_prefix = f"AGENT_EMAIL_HOME={shlex.quote(str(config.HOME))} " if config.workspace_name() is not None else ""
+    command = f"cd {shlex.quote(folder)} && {env_prefix}AGENT_ID={shlex.quote(item.get('agent_id') or '')} {config.settings()['start_command']}"
     h.run_cmd(pane, command)
     start = clock()
     while clock() - start < READY_SECONDS:

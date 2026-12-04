@@ -215,3 +215,44 @@ def test_antigravity_session_gets_the_agents_name_unless_generic(world):
     run(world, "gws-chief", "gmail", "+send", "--to", "owner@example.com",
         ANTIGRAVITY_CONVERSATION_ID="conv-1", GIT_AUTHOR_NAME="Antigravity (agent)")
     assert "--from" not in called(world)
+
+
+def test_subworkspace_uses_own_grants_config_dir_root_machine_and_forwards_env(world):
+    cj = world / ".agent-email" / "cratejoy"
+    cj_grants = world / "grants-cj"
+    agentspace = world / "workspace" / "agentspace" / "pods" / "exec" / "lead"
+    for d in (cj, cj_grants, agentspace):
+        d.mkdir(parents=True)
+    (cj_grants / "gws-chief-credentials.json").write_text("{}")
+    (cj / "config.json").write_text(json.dumps({
+        "grants_dir": str(cj_grants),
+        "domain": "cratejoy.com",
+        "owner_addresses": ["owner@cratejoy.com"],
+        "default_account": "cj-owner",
+        "owner_accounts": {"cj-owner": "owner+agent@cratejoy.com"},
+        "workspaces": [str(world / "workspace" / "agentspace")],
+        "mailboxes": {"chief": {"address": "chief@cratejoy.com", "folder": str(world / "workspace" / "agentspace")}},
+    }))
+    # Capture AGENT_EMAIL_HOME passed to `agent-email record`.
+    rec = world / ".local" / "bin" / "agent-email"
+    rec.write_text('#!/bin/sh\necho "$AGENT_EMAIL_HOME|$@" > "$HOME/recorded"\n')
+    rec.chmod(0o755)
+
+    # 1. Auto-selected from cwd inside agentspace when AGENT_EMAIL_HOME is unset.
+    env_unset = {"HOME": str(world), "PATH": os.environ["PATH"]}
+    r = subprocess.run([PYTHON, str(world / "bin" / "gws-chief"), "gmail", "+send", "--to", "owner@cratejoy.com"],
+                       cwd=str(agentspace), env=env_unset, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    assert r.returncode == 0, r.stderr
+    gws_env = (world / "env").read_text()
+    assert f"GOOGLE_WORKSPACE_CLI_CREDENTIALS_FILE={cj_grants}/gws-chief-credentials.json" in gws_env
+    assert f"GOOGLE_WORKSPACE_CLI_CONFIG_DIR={world}/.config/gws-agents/cratejoy/chief" in gws_env
+    rec_out = wait_for_record(world)
+    assert rec_out is not None and rec_out.startswith(f"{cj}|record --account chief")
+
+    # 2. Explicit AGENT_EMAIL_HOME overrides cwd and still inherits root machine.json.
+    (world / "recorded").unlink()
+    r2 = run(world, "gws-chief", "drive", "files", "list", AGENT_EMAIL_HOME=str(cj))
+    assert r2.returncode == 0, r2.stderr
+    gws_env2 = (world / "env").read_text()
+    assert f"GOOGLE_WORKSPACE_CLI_CREDENTIALS_FILE={cj_grants}/gws-chief-credentials.json" in gws_env2
+    assert f"GOOGLE_WORKSPACE_CLI_CONFIG_DIR={world}/.config/gws-agents/cratejoy/chief" in gws_env2
