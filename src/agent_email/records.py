@@ -37,7 +37,7 @@ def write(path, record):
 
 @contextmanager
 def locked():
-    config.ROOT.mkdir(parents=True, exist_ok=True)
+    config.LOCK.parent.mkdir(parents=True, exist_ok=True)
     with open(config.LOCK, "w") as f:
         fcntl.flock(f, fcntl.LOCK_EX)
         yield

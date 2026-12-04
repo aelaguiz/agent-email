@@ -2,6 +2,7 @@
 import argparse
 import json
 import os
+import shlex
 import subprocess
 import sys
 from email.utils import getaddresses
@@ -14,7 +15,7 @@ from .google import Account, GmailError
 
 FROM_LABEL = "agent-email/from-"
 READ_LABEL = "agent-email/read"
-FOR_GUIDANCE = """Not sent yet. An email to Amir says what he will do with it, in `--for`. Add it and run this again.
+FOR_GUIDANCE = """Not sent yet. An email to the owner says what he will do with it, in `--for`. Add it and run this again.
 
   --for asked     He asked for this by email, you are answering in his email thread what he asked there, or you are putting right, in its thread, something you sent that he would act on. Send it: his reply there is his answer, and no card goes beside it. If it also carries a yes he did not ask to give (a test, a spend, a step of yours), that yes is `--for yes` below, on its own.
   --for read      A deck for something he would reshape (a feature, a price, a big swing), and nothing in it needs his yes today. Send it, asking for his read. First set the thing waiting on him in the record, saying the deck is with him by email since when.
@@ -25,6 +26,37 @@ FOR_GUIDANCE = """Not sent yet. An email to Amir says what he will do with it, i
 
 def gws(account):
     return os.path.expanduser(f"~/.local/bin/gws-{account}")
+
+
+def _gws_run_kwargs(**extra):
+    """Forward AGENT_EMAIL_HOME to gws-<account> whenever a non-root workspace is active."""
+    if config.workspace_name() is not None or os.environ.get("AGENT_EMAIL_HOME"):
+        extra["env"] = {**os.environ, "AGENT_EMAIL_HOME": str(config.HOME)}
+    return extra
+
+
+def _remote_home_expr():
+    """Portable remote AGENT_EMAIL_HOME shell expression when a non-root workspace is active, else None."""
+    home = Path(os.path.realpath(str(config.HOME)))
+    root = Path(os.path.realpath(str(config.ROOT)))
+    if home == root:
+        return None
+    if home.parent == root:
+        rel = f".agent-email/{home.name}"
+        return f'"$HOME/"{shlex.quote(rel)}' if shlex.quote(rel) != rel else f'"$HOME/{rel}"'
+    user_home = Path(os.path.realpath(str(Path.home())))
+    try:
+        rel = home.relative_to(user_home).as_posix()
+        return f'"$HOME/"{shlex.quote(rel)}' if shlex.quote(rel) != rel else f'"$HOME/{rel}"'
+    except ValueError:
+        return shlex.quote(str(config.HOME))
+
+
+def remote_command(*args):
+    """Remote shell command for `agent-email <args>`, forwarding AGENT_EMAIL_HOME for non-root workspaces."""
+    cmd = " ".join(["$HOME/.local/bin/agent-email", *(shlex.quote(str(a)) for a in args)])
+    home_expr = _remote_home_expr()
+    return f"AGENT_EMAIL_HOME={home_expr} {cmd}" if home_expr else cmd
 
 
 def body_of(a):
@@ -73,7 +105,7 @@ def cmd_send(a):
         args += ["--cc", c]
     for f in a.attach or []:
         args += ["-a", f]
-    sys.exit(subprocess.run(args).returncode)
+    sys.exit(subprocess.run(args, **_gws_run_kwargs()).returncode)
 
 
 def inbound_or_die(ref):
@@ -104,7 +136,7 @@ def cmd_reply(a):
         args += ["--cc", ",".join(cc)]
     for f in a.attach or []:
         args += ["-a", f]
-    code = subprocess.run(args, stdout=subprocess.DEVNULL).returncode
+    code = subprocess.run(args, **_gws_run_kwargs(stdout=subprocess.DEVNULL)).returncode
     if code == 0:
         records.update_inbound(a.ref, answered_at=records.iso())
         print(f"Sent to {', '.join(to + cc)} in the same thread.")
@@ -124,7 +156,7 @@ def reply_to_sent(a):
             "--body", formatted(a), "--html"] + sender_flag(address)
     for f in a.attach or []:
         args += ["-a", f]
-    code = subprocess.run(args, stdout=subprocess.DEVNULL).returncode
+    code = subprocess.run(args, **_gws_run_kwargs(stdout=subprocess.DEVNULL)).returncode
     if code == 0:
         fields = [sender.value(headers, h) or "" for h in ("reply-to", "to", "cc")]
         addresses = [r.lower() for _, r in getaddresses(fields) if "@" in r]
@@ -295,7 +327,7 @@ def cmd_handoff(a):
         if target or name == here:
             continue
         r = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", route,
-                            f"$HOME/.local/bin/agent-email running {a.agent}"], capture_output=True, text=True)
+                            remote_command("running", a.agent)], capture_output=True, text=True)
         if r.stdout.strip() == "yes":
             target = name
     target = target or s["home_machine"]
@@ -303,7 +335,7 @@ def cmd_handoff(a):
         records.save_inbound({**moved, "folder": folders[a.agent]})
     else:
         r = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", s["machines"][target],
-                            "$HOME/.local/bin/agent-email adopt"], input=json.dumps(moved), capture_output=True, text=True)
+                            remote_command("adopt")], input=json.dumps(moved), capture_output=True, text=True)
         if r.returncode:
             sys.exit(f"Couldn't hand it to {target}: {(r.stderr or r.stdout).strip()[-200:]}")
         records.inbound_path(item["ref"]).unlink(missing_ok=True)
@@ -390,7 +422,7 @@ def cmd_accounts(a):
             if name == here:
                 continue
             done = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", route,
-                                   '$HOME/.local/bin/agent-email accounts --json'], capture_output=True, text=True)
+                                   remote_command("accounts", "--json")], capture_output=True, text=True)
             try:
                 rows[name] = json.loads(done.stdout.strip().splitlines()[-1])
             except (ValueError, IndexError):
@@ -417,7 +449,7 @@ def cmd_doctor(a):
         m = config.machine()
     except config.ConfigError as e:
         sys.exit(str(e))
-    print(f"Machine: {m['name']}\nHome machine: {s['home_machine']}")
+    print(f"Workspace: {config.HOME} ({config.launchd_label()})\nMachine: {m['name']}\nHome machine: {s['home_machine']}")
     if not os.path.exists(m.get("gws_bin", "")):
         problems.append(f"the Google CLI isn't at {m.get('gws_bin')}")
     print(f"Mailboxes known: {len(identity.mailboxes(s))}\nAccounts with a grant: {len(config.accounts(s))}")
@@ -455,7 +487,7 @@ def cmd_links(a):
     print(f"{len(config.accounts(s)) + 1} commands point at {target}")
 
 
-def main():
+def main(argv=None):
     p = argparse.ArgumentParser(prog="agent-email", description="Email between the owner and his coding agents.")
     sub = p.add_subparsers(dest="cmd", required=True)
 
@@ -513,8 +545,10 @@ def main():
     q.add_argument("--kind", required=True)
     q.add_argument("--result", required=True)
     q.set_defaults(fn=cmd_record)
-    a = p.parse_args()
+    a = p.parse_args(argv)
     try:
+        env_home = os.environ.get("AGENT_EMAIL_HOME")
+        config.use(env_home if env_home else config.choose())
         a.fn(a)
     except (config.ConfigError, GmailError) as e:
         sys.exit(str(e))

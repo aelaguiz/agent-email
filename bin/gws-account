@@ -15,7 +15,8 @@ import sys
 from email.utils import getaddresses
 
 HOME = os.path.expanduser("~")
-ROOT = os.environ.get("AGENT_EMAIL_HOME") or os.path.join(HOME, ".agent-email")
+ROOT = os.path.join(HOME, ".agent-email")
+INTERNAL_DIRS = ("sent", "inbound", "inbox", "logs", "approvals-settings")
 GENERIC_NAMES = ("Claude (agent)", "Codex (agent)", "Antigravity (agent)", "Unnamed (agent)")
 HELPERS = ("+send", "+reply", "+reply-all", "+forward")
 SETUP_COMMANDS = ("login", "logout", "setup")
@@ -26,12 +27,145 @@ def die(message):
     sys.exit(78)
 
 
-def load(name):
+def _parts(path):
+    return [p for p in path.split(os.sep) if p]
+
+
+def _contains(path, base):
+    return path == base or path.startswith(base.rstrip(os.sep) + os.sep)
+
+
+def _iter_paths(value):
+    if isinstance(value, str) and value.strip():
+        yield value.strip()
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            if isinstance(item, str) and item.strip():
+                yield item.strip()
+            elif isinstance(item, dict) and isinstance(item.get("path"), str) and item["path"].strip():
+                yield item["path"].strip()
+
+
+def _workspace_paths(s):
+    user_home = os.path.realpath(HOME)
+    out = []
+    for key in ("workspaces", "repo_root", "pod_homes_dir", "agent_repos", "folders"):
+        for raw in _iter_paths(s.get(key)):
+            expanded = os.path.expanduser(raw)
+            real = os.path.realpath(expanded)
+            if real == user_home or real == os.sep:
+                continue
+            out.append((os.path.abspath(expanded), real))
+    for box in (s.get("mailboxes") or {}).values():
+        if isinstance(box, dict) and isinstance(box.get("folder"), str) and box["folder"].strip():
+            expanded = os.path.expanduser(box["folder"].strip())
+            real = os.path.realpath(expanded)
+            if real == user_home or real == os.sep:
+                continue
+            out.append((os.path.abspath(expanded), real))
+    return out
+
+
+def _workspace_labels(folder, s):
+    labels = {os.path.basename(folder).lower()}
+    for key in ("company_slug", "workspace", "company"):
+        val = s.get(key)
+        if isinstance(val, str) and val.strip():
+            labels.add(val.strip().lower())
+    for key in ("domain", "agent_domain"):
+        val = s.get(key)
+        if isinstance(val, str) and "." in val:
+            labels.add(val.strip().lower().lstrip("@").split(".", 1)[0])
+    return labels
+
+
+def _ancestors(path):
+    cur = path
+    while True:
+        yield cur
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            break
+        cur = parent
+
+
+def choose_workspace():
+    env_home = os.environ.get("AGENT_EMAIL_HOME")
+    if env_home:
+        return os.path.expanduser(env_home)
+    if not os.path.isdir(ROOT):
+        return ROOT
+    subs = []
+    for entry in sorted(os.listdir(ROOT)):
+        if entry in INTERNAL_DIRS:
+            continue
+        folder = os.path.join(ROOT, entry)
+        cfg = os.path.join(folder, "config.json")
+        if os.path.isfile(cfg):
+            try:
+                with open(cfg) as f:
+                    subs.append((folder, json.load(f)))
+            except (OSError, ValueError):
+                pass
+    if not subs:
+        return ROOT
+    raw_here = os.path.abspath(os.getcwd())
+    real_here = os.path.realpath(raw_here)
+    homes_env = os.environ.get("POD_HOMES_DIR")
+    homes_root = os.path.realpath(os.path.expanduser(homes_env)) if homes_env else None
+    best, best_depth = None, -1
+    for folder, s in subs:
+        labels = _workspace_labels(folder, s)
+        for raw_f, real_f in _workspace_paths(s):
+            if _contains(real_here, real_f) and len(_parts(real_f)) > best_depth:
+                best, best_depth = folder, len(_parts(real_f))
+            elif _contains(raw_here, raw_f) and len(_parts(raw_f)) > best_depth:
+                best, best_depth = folder, len(_parts(raw_f))
+        for start in (real_here, raw_here):
+            for d in _ancestors(start):
+                parent = os.path.dirname(d)
+                if parent == d:
+                    continue
+                is_pod_homes = os.path.basename(parent) == "pod-homes" or (
+                    homes_root is not None and os.path.realpath(parent) == homes_root
+                )
+                is_ws_parent = os.path.basename(parent) == "workspace"
+                if (is_pod_homes or is_ws_parent) and os.path.basename(d).lower() in labels:
+                    if len(_parts(d)) > best_depth:
+                        best, best_depth = folder, len(_parts(d))
+    return best or ROOT
+
+
+def workspace_name(workspace):
+    ws = os.path.realpath(workspace)
+    rt = os.path.realpath(ROOT)
+    if ws == rt:
+        return None
+    if os.path.dirname(ws) == rt:
+        return os.path.basename(ws)
+    base = os.path.basename(ws)
+    return None if base == ".agent-email" else base
+
+
+def load(workspace, name):
+    path = os.path.join(workspace, name)
     try:
-        with open(os.path.join(ROOT, name)) as f:
+        with open(path) as f:
             return json.load(f)
     except (OSError, ValueError) as e:
-        die(f"gws-account: can't read {os.path.join(ROOT, name)}: {e}")
+        die(f"gws-account: can't read {path}: {e}")
+
+
+def load_machine(workspace):
+    for base in (workspace, ROOT):
+        path = os.path.join(base, "machine.json")
+        if os.path.exists(path):
+            try:
+                with open(path) as f:
+                    return json.load(f)
+            except (OSError, ValueError) as e:
+                die(f"gws-account: can't read {path}: {e}")
+    die(f"gws-account: can't read {os.path.join(ROOT, 'machine.json')}: file not found")
 
 
 def account_name(called_as, settings):
@@ -48,8 +182,9 @@ def account_name(called_as, settings):
     die(f"gws-account: run this as gws-<account>, not {name}.")
 
 
-def google_env(account, grant, settings):
-    config = os.path.join(HOME, ".config", "gws-agents", account)
+def google_env(account, grant, settings, workspace):
+    ws = workspace_name(workspace)
+    config = os.path.join(HOME, ".config", "gws-agents", ws, account) if ws else os.path.join(HOME, ".config", "gws-agents", account)
     os.makedirs(config, mode=0o700, exist_ok=True)
     env = dict(os.environ)
     for key in ("GOOGLE_WORKSPACE_CLI_TOKEN", "GOOGLE_WORKSPACE_CLI_CLIENT_ID", "GOOGLE_WORKSPACE_CLI_CLIENT_SECRET",
@@ -107,19 +242,21 @@ def sender_flag(args, account, settings):
             return []
         return ["--from", f"{name or 'Agent'} <{address}>"]
     box = (settings.get("mailboxes") or {}).get(account) or {}
-    address = box.get("address") or f"{account}@{settings['agent_domain']}"
+    domain = settings.get("agent_domain") or settings.get("domain")
+    address = box.get("address") or f"{account}@{domain}"
     return ["--from", f"{name} <{address}>"] if name else []
 
 
-def save_record(account, kind, result):
+def save_record(account, kind, result, workspace):
     """Best effort, and detached, because the email has already gone."""
     if os.environ.get("AGENT_EMAIL_SYSTEM"):
         return
     try:
+        env = dict(os.environ, AGENT_EMAIL_HOME=workspace)
         subprocess.Popen([os.path.join(HOME, ".local", "bin", "agent-email"), "record", "--account", account,
                           "--kind", kind, "--result", result],
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                         start_new_session=True)
+                         env=env, start_new_session=True)
     except Exception:
         pass
 
@@ -144,8 +281,9 @@ def require_owner_from(args, account, settings):
 
 def main():
     args = sys.argv[1:]
-    settings = load("config.json")
-    real = load("machine.json")["gws_bin"]
+    workspace = choose_workspace()
+    settings = load(workspace, "config.json")
+    real = load_machine(workspace)["gws_bin"]
     account = account_name(sys.argv[0], settings)
     grant = os.path.join(os.path.expanduser(settings["grants_dir"]), f"gws-{account}-credentials.json")
     if not os.path.isfile(grant):
@@ -157,7 +295,7 @@ def main():
         die(f"gws-{account} is a login, not a mailbox: mail to its address reaches you through the shared mailbox. "
             f"Send with `agent-email send`, which goes out from there under your name, and read what reached you "
             f"with `agent-email read`.")
-    env = google_env(account, grant, settings)
+    env = google_env(account, grant, settings, workspace)
     require_owner_from(args, account, settings)
     kind = send_kind(args)
     if not kind:
@@ -166,7 +304,7 @@ def main():
     sys.stdout.buffer.write(done.stdout)
     sys.stdout.buffer.flush()
     if done.returncode == 0:
-        save_record(account, kind, done.stdout.decode("utf-8", "replace"))
+        save_record(account, kind, done.stdout.decode("utf-8", "replace"), workspace)
     sys.exit(done.returncode)
 
 

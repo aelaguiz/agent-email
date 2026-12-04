@@ -30,8 +30,11 @@ def home(tmp_path, monkeypatch):
         "mailboxes": {"chief": {"folder": str(repo)},
                       "side": {"address": "owner+agent@example.net", "own_mailbox": True, "folder": str(tmp_path / "cj")}}}))
     (root / "machine.json").write_text(json.dumps({"name": "m5", "gws_bin": "/bin/true"}))
-    for name, value in (("ROOT", root), ("SENT", root / "sent"), ("INBOUND", root / "inbound"), ("INBOX", root / "inbox"),
-                        ("LOGS", root / "logs"), ("LOCK", root / "store.lock")):
+    monkeypatch.delenv("AGENT_EMAIL_HOME", raising=False)
+    for name, value in (("ROOT", root), ("HOME", root), ("CONFIG", root / "config.json"), ("SENT", root / "sent"),
+                        ("INBOUND", root / "inbound"), ("INBOX", root / "inbox"), ("LOGS", root / "logs"),
+                        ("LOCK", root / "store.lock"), ("DEAD_LOGINS", root / "dead-logins.json"),
+                        ("APPROVALS_SETTINGS", root / "approvals-settings")):
         monkeypatch.setattr(config, name, value)
     monkeypatch.setattr(transcripts, "live_sessions", lambda runtime: [])    # no sessions running, unless a test says so
     return tmp_path
