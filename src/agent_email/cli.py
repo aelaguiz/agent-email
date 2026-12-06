@@ -77,6 +77,107 @@ def sender_flag(address):
     return ["--from", f"{name} <{address}>"] if name else []
 
 
+def _parse_email_list(raw_values):
+    found = []
+    for raw in raw_values:
+        if not raw:
+            continue
+        for _, addr in getaddresses([raw]):
+            if addr and "@" in addr:
+                found.append(addr.strip().lower())
+    return found
+
+
+def _lookup_pd_route_from(topic):
+    """Query `pd route <topic> --channel email --json` for the canonical default From: address."""
+    try:
+        done = subprocess.run(
+            ["pd", "route", topic, "--channel", "email", "--json"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return None, f"pd route failed: {exc}"
+    if done.returncode != 0:
+        detail = (done.stderr or done.stdout or f"exit {done.returncode}").strip()
+        return None, f"pd route returned error: {detail}"
+    try:
+        data = json.loads(done.stdout)
+    except ValueError as exc:
+        return None, f"pd route returned invalid JSON: {exc}"
+    routed = (
+        data.get("default_from_email")
+        or data.get("from_email")
+        or (data.get("primary") or {}).get("default_from_email")
+        or ""
+    ).strip().lower()
+    if not routed:
+        return None, "pd route returned no default_from_email for this topic"
+    return routed, None
+
+
+def check_external_from_routing(a, s, default_to):
+    """Fail-closed --from routing check for external recipients (I-1360 / PL-1498 M2 Step 2.2).
+
+    Internal/owner emails keep the default agent mailbox. Any send with an external recipient
+    MUST specify --from (never silently defaulting to an unrouted agent alias), and when
+    --route-topic is provided it MUST match `pd route <topic> --channel email --json` unless
+    an explicit --override-reason is passed.
+    """
+    owner_addrs = {addr.strip().lower() for addr in (s.get("owner_addresses") or []) if addr}
+    for addr in _parse_email_list([default_to]):
+        owner_addrs.add(addr)
+    internal_domains = {d.strip().lower().lstrip("@") for d in (s.get("internal_domains") or []) if d}
+
+    recipients_list = _parse_email_list([a.to or default_to, *(a.cc or [])])
+    external = [
+        r for r in recipients_list
+        if r not in owner_addrs and r.rsplit("@", 1)[-1] not in internal_domains
+    ]
+    explicit_from = (getattr(a, "from_address", None) or "").strip().lower() or None
+    if not external:
+        return explicit_from
+
+    if not explicit_from:
+        print(
+            f"Refused: external email to {', '.join(external)} requires an explicit routed --from address "
+            "(external sends never default to an unrouted agent mailbox). "
+            'Run `pd route "<topic>" --channel email` and pass `--from <approved-address>`.',
+            file=sys.stderr,
+        )
+        sys.exit(2)
+
+    route_topic = (getattr(a, "route_topic", None) or "").strip()
+    override_reason = (getattr(a, "override_reason", None) or "").strip()
+    if route_topic:
+        routed_from, err = _lookup_pd_route_from(route_topic)
+        if err:
+            if not override_reason:
+                print(
+                    f"Refused: could not verify --from {explicit_from} against live `pd route` ({err}). "
+                    'Fix the routing lookup or pass `--override-reason "<why>"`.',
+                    file=sys.stderr,
+                )
+                sys.exit(2)
+            print(f"Warning: proceeding with --from {explicit_from} despite pd route lookup error ({err}); override: {override_reason}", file=sys.stderr)
+        elif routed_from != explicit_from:
+            if not override_reason:
+                print(
+                    f"Refused: --from {explicit_from} does not match `pd route` default_from_email "
+                    f"{routed_from} for topic {route_topic!r}. Use `--from {routed_from}` or pass "
+                    '`--override-reason "<why>"` (and propose a routing update if permanent).',
+                    file=sys.stderr,
+                )
+                sys.exit(2)
+            print(
+                f"Warning: --from {explicit_from} overrides `pd route` {routed_from} for {route_topic!r}; "
+                f"reason: {override_reason}",
+                file=sys.stderr,
+            )
+    return explicit_from
+
+
 def check_for(a):
     if a.purpose is None:
         print(FOR_GUIDANCE, file=sys.stderr)
@@ -98,9 +199,11 @@ def cmd_send(a):
     s = config.settings()
     me = identity.session()
     account, address, to = identity.mailbox_for(me["agent_id"], me["cwd"], s)
+    routed_from = check_external_from_routing(a, s, to)
+    send_from = routed_from or address
     args = [gws(account), "gmail", "+send", "--to", a.to or to, "--subject", compose.subject(a.subject),
             "--body", formatted(a, me), "--html"]
-    args += sender_flag(address)
+    args += ["--from", send_from] if routed_from else sender_flag(address)
     for c in a.cc or []:
         args += ["--cc", c]
     for f in a.attach or []:
@@ -505,6 +608,9 @@ def main(argv=None):
     q.add_argument("--subject", required=True)
     q.add_argument("--to")
     q.add_argument("--cc", action="append")
+    q.add_argument("--from", dest="from_address", help="explicit From: address (required for external recipients; verify via `pd route`)")
+    q.add_argument("--route-topic", help="topic to verify --from against via live `pd route <topic> --channel email --json`")
+    q.add_argument("--override-reason", help="one-line reason when overriding `pd route` default_from_email")
     body(q)
     q.set_defaults(fn=cmd_send)
     q = sub.add_parser("reply", help="reply in the thread of an email you received or sent")
