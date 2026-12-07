@@ -12,6 +12,7 @@ import json
 import os
 import tomllib
 from pathlib import Path
+from urllib.parse import urlparse
 
 ROOT = Path.home() / ".agent-email"
 LABEL_PREFIX = "com.agent-email.listener"
@@ -269,7 +270,27 @@ def choose(cwd=None, domain=None):
                 if parent.name == "workspace" and d.name.lower() in labels and len(d.parts) > best_depth:
                     best, best_depth = h, len(d.parts)
 
-    return best if best is not None else ROOT
+    if best is not None:
+        return best
+
+    # 5. Session environment signals (HERDR_SESSION, APPROVALS_HOME, POD_DASHBOARD_URL) prevent a company
+    #    pod session running from /tmp or an unknown scratchpad from silently falling back to ROOT.
+    env_herdr = (os.environ.get("HERDR_SESSION") or "").strip().lower()
+    env_approvals_name = Path(os.path.expanduser(os.environ["APPROVALS_HOME"])).name.lower() if os.environ.get("APPROVALS_HOME") else ""
+    env_dashboard_host = (urlparse(os.environ.get("POD_DASHBOARD_URL") or "").hostname or "").lower()
+    for h, s in subs:
+        names = _workspace_names(h, s)
+        domains = _workspace_domains(s)
+        ws_herdr = (s.get("herdr_session") or "").strip().lower()
+        if env_herdr and ((ws_herdr and env_herdr == ws_herdr)
+                          or any(env_herdr == n or env_herdr.startswith(n + "-") for n in names)):
+            return h
+        if env_approvals_name and env_approvals_name in names:
+            return h
+        if env_dashboard_host and any(env_dashboard_host == d or env_dashboard_host.endswith("." + d) for d in domains):
+            return h
+
+    return ROOT
 
 
 def grant_path(account, s=None):

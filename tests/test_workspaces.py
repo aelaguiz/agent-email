@@ -106,7 +106,8 @@ def two_workspaces(tmp_path, monkeypatch):
 
     monkeypatch.delenv("AGENT_EMAIL_HOME", raising=False)
     monkeypatch.delenv("POD_HOMES_DIR", raising=False)
-    for var in ("AGENT_ID", "GIT_AUTHOR_NAME", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "ANTIGRAVITY_CONVERSATION_ID"):
+    for var in ("AGENT_ID", "GIT_AUTHOR_NAME", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID",
+                "ANTIGRAVITY_CONVERSATION_ID", "HERDR_SESSION", "APPROVALS_HOME", "POD_DASHBOARD_URL"):
         monkeypatch.delenv(var, raising=False)
     for attr in ("ROOT", "HOME", "CONFIG", "SENT", "INBOUND", "INBOX", "LOGS", "LOCK", "DEAD_LOGINS", "APPROVALS_SETTINGS"):
         monkeypatch.setattr(config, attr, getattr(config, attr))
@@ -308,6 +309,27 @@ def test_explicit_agent_email_home_takes_precedence_over_cwd(two_workspaces, mon
     out = capsys.readouterr().out
     assert "(com.agent-email.listener)" in out
     assert "com.agent-email.listener.cratejoy" not in out
+
+
+def test_choose_respects_company_session_env_outside_known_paths(two_workspaces, monkeypatch):
+    w = two_workspaces
+    monkeypatch.delenv("AGENT_EMAIL_HOME", raising=False)
+    for var in ("HERDR_SESSION", "APPROVALS_HOME", "POD_DASHBOARD_URL"):
+        monkeypatch.delenv(var, raising=False)
+    elsewhere = w.tmp / "unlisted-scratch"
+    elsewhere.mkdir(parents=True, exist_ok=True)
+    assert config.choose(cwd=elsewhere) == w.root
+
+    monkeypatch.setenv("APPROVALS_HOME", "/Users/test/.approvals/cratejoy")
+    assert config.choose(cwd=elsewhere) == w.cj
+    monkeypatch.delenv("APPROVALS_HOME")
+
+    monkeypatch.setenv("POD_DASHBOARD_URL", "https://pods.cratejoy.com")
+    assert config.choose(cwd=elsewhere) == w.cj
+    monkeypatch.delenv("POD_DASHBOARD_URL")
+
+    monkeypatch.setenv("HERDR_SESSION", "cratejoy-pods")
+    assert config.choose(cwd=elsewhere) == w.cj
 
 
 def test_cli_auto_selects_workspace_from_cwd_when_env_unset(two_workspaces, monkeypatch, capsys):
