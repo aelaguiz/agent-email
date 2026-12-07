@@ -88,11 +88,42 @@ def _parse_email_list(raw_values):
     return found
 
 
+def _extract_pd_route_from(data):
+    """Extract the routed From: address from `pd route --lane external_correspondence --json` output."""
+    if not isinstance(data, dict):
+        return ""
+    matches = data.get("matches")
+    if isinstance(matches, list) and matches:
+        top = matches[0]
+        if isinstance(top, dict):
+            primary_profile = top.get("primary_profile")
+            if not isinstance(primary_profile, dict):
+                primary_profile = {}
+            fallback_profile = top.get("fallback_profile")
+            if not isinstance(fallback_profile, dict):
+                fallback_profile = {}
+            profile = fallback_profile if top.get("escalated_for_availability") else primary_profile
+            addr = top.get("external_from_address") or profile.get("default_from_email") or ""
+            if isinstance(addr, str) and addr.strip():
+                return addr.strip().lower()
+    primary = data.get("primary")
+    if not isinstance(primary, dict):
+        primary = {}
+    addr = (
+        data.get("external_from_address")
+        or data.get("default_from_email")
+        or data.get("from_email")
+        or primary.get("default_from_email")
+        or ""
+    )
+    return addr.strip().lower() if isinstance(addr, str) else ""
+
+
 def _lookup_pd_route_from(topic):
-    """Query `pd route <topic> --channel email --json` for the canonical default From: address."""
+    """Query `pd route <topic> --lane external_correspondence --json` for the canonical From: address."""
     try:
         done = subprocess.run(
-            ["pd", "route", topic, "--channel", "email", "--json"],
+            ["pd", "route", topic, "--lane", "external_correspondence", "--json"],
             capture_output=True,
             text=True,
             timeout=5,
@@ -106,14 +137,9 @@ def _lookup_pd_route_from(topic):
         data = json.loads(done.stdout)
     except ValueError as exc:
         return None, f"pd route returned invalid JSON: {exc}"
-    routed = (
-        data.get("default_from_email")
-        or data.get("from_email")
-        or (data.get("primary") or {}).get("default_from_email")
-        or ""
-    ).strip().lower()
+    routed = _extract_pd_route_from(data)
     if not routed:
-        return None, "pd route returned no default_from_email for this topic"
+        return None, "pd route returned no external_from_address or default_from_email for this topic"
     return routed, None
 
 
@@ -122,8 +148,8 @@ def check_external_from_routing(a, s, default_to):
 
     Internal/owner emails keep the default agent mailbox. Any send with an external recipient
     MUST specify --from (never silently defaulting to an unrouted agent alias), and when
-    --route-topic is provided it MUST match `pd route <topic> --channel email --json` unless
-    an explicit --override-reason is passed.
+    --route-topic is provided it MUST match `pd route <topic> --lane external_correspondence --json`
+    unless an explicit --override-reason is passed.
     """
     owner_addrs = {addr.strip().lower() for addr in (s.get("owner_addresses") or []) if addr}
     for addr in _parse_email_list([default_to]):
@@ -143,7 +169,7 @@ def check_external_from_routing(a, s, default_to):
         print(
             f"Refused: external email to {', '.join(external)} requires an explicit routed --from address "
             "(external sends never default to an unrouted agent mailbox). "
-            'Run `pd route "<topic>" --channel email` and pass `--from <approved-address>`.',
+            'Run `pd route "<topic>" --lane external_correspondence` and pass `--from <approved-address>`.',
             file=sys.stderr,
         )
         sys.exit(2)
@@ -609,7 +635,7 @@ def main(argv=None):
     q.add_argument("--to")
     q.add_argument("--cc", action="append")
     q.add_argument("--from", dest="from_address", help="explicit From: address (required for external recipients; verify via `pd route`)")
-    q.add_argument("--route-topic", help="topic to verify --from against via live `pd route <topic> --channel email --json`")
+    q.add_argument("--route-topic", help="topic to verify --from against via live `pd route <topic> --lane external_correspondence --json`")
     q.add_argument("--override-reason", help="one-line reason when overriding `pd route` default_from_email")
     body(q)
     q.set_defaults(fn=cmd_send)
