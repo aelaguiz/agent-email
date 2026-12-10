@@ -32,11 +32,13 @@ install_cli:
 	@mkdir -p "$(SHARE)"
 	@install -m 755 bin/gws-account "$(SHARE)/gws-account"
 
-# Copied over what's there. A file dropped from the skill stays behind until someone removes it; verify_install says so.
+# Symlinked directly to the repo skill so updates propagate immediately without stale copies.
 install_skill:
 	@for dir in $(SKILL_DIRS); do \
-		mkdir -p "$$dir/$(SKILL)"; cp -R "skills/$(SKILL)/." "$$dir/$(SKILL)/"; \
-		echo "skill installed in $$dir/$(SKILL)"; \
+		mkdir -p "$$dir"; \
+		rm -rf "$$dir/$(SKILL)"; \
+		ln -s "$(CURDIR)/skills/$(SKILL)" "$$dir/$(SKILL)"; \
+		echo "skill linked in $$dir/$(SKILL) -> $(CURDIR)/skills/$(SKILL)"; \
 	done
 
 machine_file:

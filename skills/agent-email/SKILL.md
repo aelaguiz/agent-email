@@ -20,6 +20,7 @@ He meets your email first as one row of his inbox, on a phone: your name, the fi
 - **A deck email says what the deck says:** its totals, its finding, its question. Which slides hold what is the deck's job, and the deck is a button.
 - **A problem says what users hit, for how long, and whether it's fixed, before how it happened,** then what changes, in plain words, with the record behind a button. Not the old and new wording of your instructions: "The 2.1.67 fix never reached five regions: their layouts come from a catalog that needs its own upload, and nobody uploaded it. Users there kept seeing the broken state for about 22 hours; fixed since 5:18 am." When it was your own mistake, the first line owns it, with what it cost him.
 - **Short is not cryptic** (keep it sized to the news). When one line is the whole news, one line is the email: "Posted at 4:02 pm, and it's live."
+- **Plain English, never bare IDs or version numbers.** Name what happened in plain product or business words; never put bare internal IDs or revision tags like `(PROC-149 v25)`, `PV-34`, or `ST-18058` in a subject, label, or sentence — put any record ID beside the plain name as a link, or behind the button. For report- or audit-shaped emails, run `$readable-reports` on the body before sending.
 
 Like this, as the file you'd pass with `--body-file` (`--label "Problem · 1 fixed tonight · 1 still open"`):
 
@@ -52,7 +53,9 @@ Write the body in light Markdown: paragraphs, `- ` bullets, `1.` numbered lists,
 
 The command works out your address and his from who you are, and puts your name on the sender line. Most agents send from a shared mailbox, because an agent's own Google login is a login, not an inbox; mail to your own address still reaches you, through that mailbox. `agent-email whoami` shows what it chose. Add `--to` only when your repository's rules send this one somewhere else, such as a team list.
 
-Send and answer only with `agent-email`. A `gws-<your login> gmail` command refuses, since that login has no mailbox, and mail sent from somewhere else, above all from one of his own accounts, takes his answer where no agent hears it.
+Internal and owner emails use your default mailbox automatically. Any approved send with an external recipient (`--to` or `--cc` outside `owner_addresses` and `internal_domains`) requires an explicit `--from <approved-address>` (external sends never default to an unrouted agent mailbox). Look up the address with `pd route "<topic>" --lane external_correspondence` and pass `--route-topic "<topic>"` so `agent-email send` verifies `--from` against the live route (or pass `--override-reason "<why>"` when overriding the routed default). In a non-default company workspace (such as Cratejoy's `~/.agent-email/cratejoy`), set `AGENT_EMAIL_HOME` to that workspace path so `agent-email` and its `gws-*` calls use that workspace's accounts and settings.
+
+Send and answer owner email only with `agent-email`. Sending directly through a `gws-*` command bypasses thread tracking and formatting, and mail sent from one of his own accounts takes his answer where no agent hears it.
 
 ## Adding to an email you sent
 
