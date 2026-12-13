@@ -417,6 +417,25 @@ def test_relabel_skips_existing_pending_records_outside_watched_mailboxes(home):
     ]
 
 
+def test_relabel_malformed_pending_record_never_blocks_later_labels_or_queue_pending(home):
+    l = make(home)
+    l.next_login_check = float("inf")
+    # Malformed pending record (missing "account") sorts before the good watched record ("chief/sent1").
+    records.write(records.sent_path("aaa-bad", "bad1"), {"gmail_id": "bad1", "label_pending": True})
+    sent("sent1")
+    rec = records.load_sent("chief", "sent1")
+    rec["label_pending"] = True
+    records.write(records.sent_path("chief", "sent1"), rec)
+    l.fake.put("sent1", [], [])
+    l.fake.put("r1", s.DEFAULT_SENDER + s.h(Subject="Re: hi", **{"In-Reply-To": "<m1>"}), ["INBOX"])
+
+    l.sweep()
+    assert ("sent1", listener.FROM_LABEL + "m5") in l.fake.added
+    assert not records.load_sent("chief", "sent1")["label_pending"]
+    item = only_item()
+    assert l.queue.get_nowait() == item["ref"]
+
+
 def test_cmd_record_skips_machine_label_for_unwatched_account_but_preserves_record_and_answered_at(home, monkeypatch):
     from types import SimpleNamespace
     from agent_email import cli

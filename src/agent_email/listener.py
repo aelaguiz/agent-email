@@ -439,15 +439,18 @@ class Listener:
         """Machine labels that failed when the email was sent, scoped to watched mailboxes."""
         watched = {box["account"] for box in self.boxes}
         for rec in records.all_sent():
-            if rec.get("label_pending") and rec["account"] in watched:
-                try:
-                    self.account(rec["account"]).add_label(rec["gmail_id"], FROM_LABEL + self.me)
-                    rec["label_pending"] = False
-                    records.write(records.sent_path(rec["account"], rec["gmail_id"]), rec)
-                except GmailError as e:
-                    log.warning("%s: label still failing: %s", rec["gmail_id"], e)
-                except Exception:       # one bad label must never block queue_pending()
-                    log.exception("%s: label still failing", rec["gmail_id"])
+            if not rec.get("label_pending"):
+                continue
+            try:
+                if rec["account"] not in watched:
+                    continue
+                self.account(rec["account"]).add_label(rec["gmail_id"], FROM_LABEL + self.me)
+                rec["label_pending"] = False
+                records.write(records.sent_path(rec["account"], rec["gmail_id"]), rec)
+            except GmailError as e:
+                log.warning("%s: label still failing: %s", rec.get("gmail_id"), e)
+            except Exception:       # one bad label must never block queue_pending()
+                log.exception("%s: label still failing", rec.get("gmail_id"))
 
     # ----- run -----
 
