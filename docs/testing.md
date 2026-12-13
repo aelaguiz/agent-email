@@ -4,7 +4,7 @@
 
 `make test` runs without network or real mail, using fakes for Gmail, Herdr and AI Manager. `tests/samples.py` holds real headers with the addresses changed. Add a test only for behavior that could really break, and never test the skill's wording.
 
-`tests/test_gws_account.py` runs the real script with a fake `gws` under `/usr/bin/python3`, because on macOS that's the older Python it has to work on.
+`tests/test_gws_account.py` runs the real script with a fake `gws` under `/usr/bin/python3`, because on macOS that's the older Python it has to work on. It checks that pod document calls select the assigned grant, missing assignments never use the owner login and Gmail, named accounts and personal calls retain their normal routes.
 
 The send and reply tests check that a missing `--for`, `--for yes` or `--for nothing` exits 2 without calling Gmail, including sends to a team list. The send tests check the Gmail command for allowed purposes; the reply tests check it for both received and sent refs, including removal of the original From address when an agent replies to its own email. The `sent` tests check that an agent sees its own sends across sessions, newest first.
 

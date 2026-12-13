@@ -55,7 +55,7 @@ make verify_install
 | `agent_domain` | The domain of agent mailboxes: account `chief` is `chief@<agent_domain>`. |
 | `owner_accounts` | Your own accounts, by grant name. Agents never get these as a mailbox. A value is an agent address on that account, such as your plus address, for mail going only to you. |
 | `owner_default_from` | Optional Gmail default From aliases by grant name, shown when an agent must pass `--from` explicitly. |
-| `default_account` | The owner account bare `gws` uses. `GWS_PROFILE` picks another of `owner_accounts`. |
+| `default_account` | The owner account bare `gws` uses outside pod document work. `GWS_PROFILE` picks another of `owner_accounts`. |
 | `start_command` | What starts a new session. |
 | `agent_repos` | Repositories whose `.agent-identities.json` maps folders to agent names. |
 | `folders` | For a working folder: which account sends and where email to you goes. The longest match wins. |
@@ -83,6 +83,10 @@ agent-email repoint <old session> <new session>   # hands a fresh session the ol
 Use a ref from `agent-email sent` to add a correction that changes the owner's decision in the same thread for the original To and Cc recipients, with the sender's address removed.
 
 To give an agent an instruction, email its address. An agent with its own account has one. Any other agent can be reached through a shared mailbox with a plus address: `chief+cfo-specialist@example.com` goes to the agent named `cfo-specialist`.
+
+## Pod documents
+
+In a pod, use `gws sheets`, `gws slides`, `gws docs` and `gws drive` for document work. Run `gws --pod-documents` to check the seat and its assigned account locally. A missing assignment or grant stops the command. Gmail, named commands such as `gws-chief`, and personal sessions keep their existing account selection.
 
 ## A new login
 

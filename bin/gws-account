@@ -10,6 +10,7 @@ Python that ships with macOS (3.9).
 """
 import json
 import os
+import re
 import subprocess
 import sys
 from email.utils import getaddresses
@@ -89,7 +90,7 @@ def _ancestors(path):
         cur = parent
 
 
-def choose_workspace():
+def choose_workspace(here=None):
     env_home = os.environ.get("AGENT_EMAIL_HOME")
     if env_home:
         return os.path.expanduser(env_home)
@@ -109,7 +110,7 @@ def choose_workspace():
                 pass
     if not subs:
         return ROOT
-    raw_here = os.path.abspath(os.getcwd())
+    raw_here = os.path.abspath(here or os.getcwd())
     real_here = os.path.realpath(raw_here)
     homes_env = os.environ.get("POD_HOMES_DIR")
     homes_root = os.path.realpath(os.path.expanduser(homes_env)) if homes_env else None
@@ -169,7 +170,7 @@ def load_machine(workspace):
 
 
 def account_name(called_as, settings):
-    """Bare `gws` is the owner's default account, or the one of his accounts GWS_PROFILE names."""
+    """Outside a pod document task, bare gws follows the owner's profile."""
     name = os.path.basename(called_as)
     if name == "gws":
         profiles = settings.get("owner_accounts") or {}
@@ -180,6 +181,64 @@ def account_name(called_as, settings):
     if name.startswith("gws-") and len(name) > 4:
         return name[4:]
     die(f"gws-account: run this as gws-<account>, not {name}.")
+
+
+def document_context():
+    """The launcher names a seat, never a credential. Read its assignment on each call."""
+    env = os.environ
+    slug, seat, role, version = (env.get("PD_GWS_" + k) for k in ("WORKSPACE", "SEAT", "ROLE", "VERSION"))
+    interactive = env.get("POD_INTERACTIVE_AS") or env.get("POD_INTERACTIVE_DEFAULT_SEAT")
+    owner = env.get("PD_OWNER_SEAT")
+    if any(x is not None for x in (slug, seat, role, version)):
+        # Older launchers use a git alias as the owner name for some seats.
+        if not (slug and seat and role and version == "1") or (interactive and interactive != seat) \
+                or (owner and owner != seat and owner != env.get("AGENT_ID")):
+            die("gws: incomplete or conflicting document identity. Relaunch with the intended seat.")
+    else:
+        # Existing agents already carry seat identity. Do not infer a copy's base from its suffix.
+        seat = interactive or owner
+        if not seat and "PD_GWS_HOME" in env:
+            slug, _, seat = env["PD_GWS_HOME"].partition("/")
+            if not slug or not seat or "/" in seat:
+                die("gws: invalid document home. Check the pod launcher.")
+        if not seat and any(k in env for k in ("PD_OWNER_POD", "PD_LAUNCH_KIND", "POD_INTERACTIVE_OUTBOUND",
+                                               "PD_OWNER_SEAT", "POD_INTERACTIVE_AS", "POD_INTERACTIVE_DEFAULT_SEAT")):
+            die("gws: missing pod seat. Relaunch with the intended seat.")
+        if not seat:
+            # An agent opened directly at its interactive home can lack launch variables.
+            root = os.path.expanduser(env.get("POD_INTERACT_DIR") or "~/pod-interact")
+            path = os.path.relpath(os.getcwd(), root).split(os.sep)
+            if len(path) < 3 or path[0] == ".." or not os.path.isfile(os.path.join(root, *path[:3], "AGENTS.md")):
+                return None
+            slug, pod, folder = path[:3]
+            seat = pod + "-" + folder
+    if slug and not re.fullmatch(r"[\w-]+", slug):
+        die("gws: invalid workspace. Check the pod launcher.")
+    # Resolve from the launch workspace rather than a helper's current checkout.
+    if slug:
+        sub = os.path.join(ROOT, slug)
+        base = sub if os.path.isfile(os.path.join(sub, "config.json")) else ROOT
+        workspace = os.path.expanduser(env.get("AGENT_EMAIL_HOME") or base)
+    else:
+        here = env.get("POD_WORKSPACE_ROOT") or os.path.dirname(env.get("OPS_LOG_CONFIG", ""))
+        workspace = choose_workspace(here or HOME)
+    if not version and os.path.dirname(workspace) == ROOT and not os.path.exists(os.path.join(workspace, "gws-documents.json")):
+        return None  # An existing secondary workspace has not opted in.
+    mapping = load(workspace, "gws-documents.json")
+    if not isinstance(mapping, dict) or mapping.get("version") != "1" or not isinstance(mapping.get("roles"), dict) \
+            or not mapping.get("workspace") or (slug and mapping["workspace"] != slug):
+        die("gws: incompatible document assignments. Check the map for this workspace.")
+    # A legacy owner can be a git alias, and outside mirrors can have different names.
+    if not version:
+        seat = mapping.get("aliases", {}).get(seat, seat)
+    if env.get("PD_OWNER_POD") and not interactive and not seat.startswith(env["PD_OWNER_POD"] + "-"):
+        die("gws: pod and seat disagree. Relaunch with the intended seat.")
+    roles = mapping["roles"]
+    key = seat if seat in roles else role
+    account = roles.get(key)
+    if not isinstance(account, str) or not re.fullmatch(r"[\w.-]+", account) or account in (".", ".."):
+        die(f"gws: no approved document account for {seat}. Check the role assignment.")
+    return workspace, {"workspace": mapping["workspace"], "version": mapping["version"], "seat": seat, "account": account}
 
 
 def google_env(account, grant, settings, workspace):
@@ -281,13 +340,25 @@ def require_owner_from(args, account, settings):
 
 def main():
     args = sys.argv[1:]
-    workspace = choose_workspace()
+    doc = None
+    if os.path.basename(sys.argv[0]) == "gws" and args and args[0] in ("docs", "sheets", "slides", "drive", "--pod-documents"):
+        doc = document_context()
+    workspace = doc[0] if doc else choose_workspace()
     settings = load(workspace, "config.json")
     real = load_machine(workspace)["gws_bin"]
-    account = account_name(sys.argv[0], settings)
+    account = doc[1]["account"] if doc else account_name(sys.argv[0], settings)
+    if doc and account in (settings.get("owner_accounts") or {}):
+        die("gws: owner accounts cannot be assigned to pods. Check the document map.")
     grant = os.path.join(os.path.expanduser(settings["grants_dir"]), f"gws-{account}-credentials.json")
     if not os.path.isfile(grant):
         die(f"gws-{account}: no saved grant at {grant}; refusing to run.")
+    if args == ["--pod-documents"]:
+        if not doc:
+            die("gws: no document assignment. Run this check in a pod session.")
+        if not os.path.isfile(real) or not os.access(real, os.X_OK):
+            die("gws: Google CLI missing. Check gws_bin in machine.json.")
+        print(json.dumps(doc[1]))
+        return
     if args[:1] == ["auth"] and args[1:2] and args[1] in SETUP_COMMANDS:
         die(f"gws-{account} logs in from a saved grant file. To replace it, see the agent-email README, 'A new login'.")
     if args[:1] == ["gmail"] and account not in (settings.get("owner_accounts") or {}) \
