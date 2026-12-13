@@ -436,9 +436,10 @@ class Listener:
                 log.exception("couldn't send the login note")
 
     def relabel(self):
-        """Machine labels that failed when the email was sent."""
+        """Machine labels that failed when the email was sent, scoped to watched mailboxes."""
+        watched = {box["account"] for box in self.boxes}
         for rec in records.all_sent():
-            if rec.get("label_pending"):
+            if rec.get("label_pending") and rec["account"] in watched:
                 try:
                     self.account(rec["account"]).add_label(rec["gmail_id"], FROM_LABEL + self.me)
                     rec["label_pending"] = False
