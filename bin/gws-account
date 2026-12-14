@@ -13,6 +13,7 @@ import os
 import re
 import subprocess
 import sys
+from datetime import datetime, timezone
 from email.utils import getaddresses
 
 HOME = os.path.expanduser("~")
@@ -370,6 +371,55 @@ def main():
             f"Send with `agent-email send`, which goes out from there under your name, and read what reached you "
             f"with `agent-email read`.")
     env = google_env(account, grant, settings, workspace)
+    if doc:
+        # A seat's account can't open what only the owner holds. Google refuses before changing anything, so the same
+        # request runs once more as the owner. Any other failure is returned as it is: a write may have landed.
+        # The seat's stderr is held so a refusal the owner then answers doesn't read as a failure.
+        done = subprocess.run([real] + args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+        try:
+            payload = json.loads(done.stdout)
+        except ValueError:
+            payload = None
+        payload = payload if isinstance(payload, dict) else {}
+        error = payload.get("error") if done.returncode else None
+        code = error.get("code") if isinstance(error, dict) else None
+        empty_search = done.returncode == 0 and args[:3] == ["drive", "files", "list"] and payload.get("files") == []
+        owner = settings.get("default_account")
+        owner_grant = os.path.join(os.path.dirname(grant), f"gws-{owner}-credentials.json")
+        if (empty_search or code in (401, 403, 404)) and owner in (settings.get("owner_accounts") or {}) \
+                and os.path.isfile(owner_grant):
+            retry = subprocess.run([real] + args, stdout=subprocess.PIPE,
+                                   env=google_env(owner, owner_grant, settings, workspace))
+            found = retry.returncode == 0
+            if found and empty_search:
+                try:
+                    found = bool(json.loads(retry.stdout).get("files"))
+                except (ValueError, AttributeError):
+                    found = False
+            if found:
+                sys.stdout.buffer.write(retry.stdout)
+                sys.stdout.buffer.flush()
+                sys.stderr.write(f"gws: {account} found nothing; searched as {owner}.\n" if empty_search
+                                 else f"gws: {account} was refused ({code}); ran as {owner}.\n")
+                try:
+                    os.makedirs(os.path.join(ROOT, "logs"), exist_ok=True)
+                    with open(os.path.join(ROOT, "logs", "gws-owner-retry.log"), "a") as f:
+                        f.write("\t".join((datetime.now(timezone.utc).isoformat(), doc[1]["seat"], account,
+                                           " ".join(a for a in args[:3] if not a.startswith("-")),
+                                           str(code or 0))) + "\n")
+                except Exception:
+                    pass
+                return
+            if not empty_search:
+                sys.stderr.buffer.write(done.stderr)
+                sys.stdout.buffer.write(done.stdout + retry.stdout)
+                sys.stdout.buffer.flush()
+                sys.stderr.write(f"gws: {account} and {owner} were both refused.\n")
+                sys.exit(done.returncode)
+        sys.stderr.buffer.write(done.stderr)
+        sys.stdout.buffer.write(done.stdout)
+        sys.stdout.buffer.flush()
+        sys.exit(done.returncode if done.returncode >= 0 else 128 - done.returncode)
     require_owner_from(args, account, settings)
     kind = send_kind(args)
     if not kind:

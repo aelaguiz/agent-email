@@ -4,6 +4,7 @@ import os
 import shutil
 import subprocess
 import time
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -37,9 +38,9 @@ def world(tmp_path):
     return tmp_path
 
 
-def run(world, name, *args, **env):
+def run(world, name, *args, text=True, **env):
     full = {"HOME": str(world), "PATH": os.environ["PATH"], "AGENT_EMAIL_HOME": str(world / ".agent-email"), **env}
-    return subprocess.run([PYTHON, str(world / "bin" / name), *args], env=full, capture_output=True, text=True,
+    return subprocess.run([PYTHON, str(world / "bin" / name), *args], env=full, capture_output=True, text=text,
                           stdin=subprocess.DEVNULL)
 
 
@@ -47,10 +48,12 @@ def called(world):
     return (world / "called").read_text().strip()
 
 
-def wait_for_record(world):
+def wait_for_record(world, path="recorded"):
     for _ in range(25):
-        if (world / "recorded").exists():
-            return (world / "recorded").read_text()
+        if (world / path).exists():
+            record = (world / path).read_text()
+            if record:
+                return record
         time.sleep(0.02)
     return None
 
@@ -193,6 +196,108 @@ def test_google_failure_returns_without_trying_another_account(world):
     p = run(world, "gws", "docs", "documents", "get", **POD)
     assert p.returncode == 4 and p.stderr == "access denied\n"
     assert called(world) == str(world / "grants" / "gws-growth-lead-credentials.json")
+
+
+RETRY_LOG = ".agent-email/logs/gws-owner-retry.log"
+
+
+def google_results(world, seat_stdout, seat_exit, owner_stdout=b'{"result":"owner"}\n', owner_exit=0):
+    assignments(world)
+    (world / "seat-stdout").write_bytes(seat_stdout)
+    (world / "owner-stdout").write_bytes(owner_stdout)
+    (world / "bin" / "real-gws").write_text(
+        '#!/bin/sh\nprintf "%s\\n" "$GOOGLE_WORKSPACE_CLI_CREDENTIALS_FILE" >> "$HOME/called"\n'
+        'case "$GOOGLE_WORKSPACE_CLI_CREDENTIALS_FILE" in\n'
+        f'    */gws-fc-credentials.json) cat "$HOME/owner-stdout"; exit {owner_exit};;\n'
+        f'    *) cat "$HOME/seat-stdout"; exit {seat_exit};;\n'
+        'esac\n')
+
+
+def assert_google_calls(world, *accounts):
+    assert called(world).splitlines() == [str(world / "grants" / f"gws-{account}-credentials.json")
+                                          for account in accounts]
+
+
+def test_pod_document_success_keeps_the_seat_output_byte_for_byte(world):
+    stdout = b'{"result":"seat"}\r\n\x00\xff'
+    google_results(world, stdout, 0)
+    result = run(world, "gws", "sheets", "spreadsheets", "get", text=False, **POD)
+    assert result.returncode == 0 and result.stdout == stdout and result.stderr == b""
+    assert_google_calls(world, "growth-lead")
+
+
+@pytest.mark.parametrize("args,code", [
+    (("sheets", "spreadsheets", "get"), 403),
+    (("drive", "files", "get"), 404),
+    (("docs", "documents", "get"), 401),
+])
+def test_pod_document_refusal_retries_with_the_default_owner_grant(world, args, code):
+    google_results(world, json.dumps({"error": {"code": code}}).encode(), 4)
+    result = run(world, "gws", *args, "--params", '{"id":"private-document"}', GWS_PROFILE="side", **POD)
+    assert result.returncode == 0 and result.stdout == '{"result":"owner"}\n'
+    assert result.stderr == f"gws: growth-lead was refused ({code}); ran as fc.\n"
+    assert_google_calls(world, "growth-lead", "fc")
+    record = wait_for_record(world, RETRY_LOG)
+    assert record is not None
+    stamp, *fields = record.strip().split("\t")
+    assert datetime.fromisoformat(stamp).utcoffset() is not None
+    assert fields == ["growth-lead", "growth-lead", " ".join(args), str(code)]
+
+
+def test_pod_document_write_refused_by_the_seat_runs_once_per_account(world):
+    google_results(world, b'{"error":{"code":403}}\n', 4)
+    result = run(world, "gws", "sheets", "spreadsheets", "batchUpdate", "--json", '{"requests":[]}', **POD)
+    assert result.returncode == 0 and result.stdout == '{"result":"owner"}\n'
+    assert_google_calls(world, "growth-lead", "fc")
+
+
+@pytest.mark.parametrize("code", [500, 429])
+def test_other_google_errors_return_the_seat_failure(world, code):
+    stdout = json.dumps({"error": {"code": code}}).encode() + b"\r\n"
+    google_results(world, stdout, 4)
+    result = run(world, "gws", "sheets", "spreadsheets", "get", text=False, **POD)
+    assert result.returncode == 4 and result.stdout == stdout and result.stderr == b""
+    assert_google_calls(world, "growth-lead")
+
+
+def test_both_accounts_refused_returns_both_outputs_and_the_seat_status(world):
+    seat = b'{"error":{"code":403,"message":"seat refused"}}\n'
+    owner = b'{"error":{"code":404,"message":"owner refused"}}\n'
+    google_results(world, seat, 4, owner, 5)
+    result = run(world, "gws", "sheets", "spreadsheets", "get", text=False, **POD)
+    assert result.returncode == 4 and result.stdout == seat + owner
+    assert result.stderr == b"gws: growth-lead and fc were both refused.\n"
+    assert_google_calls(world, "growth-lead", "fc")
+
+
+@pytest.mark.parametrize("owner_files", [[{"id": "owner-file"}], []])
+def test_empty_drive_search_uses_the_owner_output_only_if_it_has_files(world, owner_files):
+    seat = b'{"files":[],"kind":"drive#fileList"}\n'
+    owner = json.dumps({"files": owner_files}).encode() + b"\n"
+    google_results(world, seat, 0, owner)
+    result = run(world, "gws", "drive", "files", "list", text=False, **POD)
+    assert result.returncode == 0 and result.stdout == (owner if owner_files else seat)
+    assert result.stderr == (b"gws: growth-lead found nothing; searched as fc.\n" if owner_files else b"")
+    assert_google_calls(world, "growth-lead", "fc")
+
+
+@pytest.mark.parametrize("name,account,env", [("gws-chief", "chief", POD), ("gws", "side", {"GWS_PROFILE": "side"})])
+def test_named_and_non_pod_google_commands_do_not_retry(world, name, account, env):
+    stdout = b'{"error":{"code":403}}\n'
+    google_results(world, stdout, 4)
+    result = run(world, name, "sheets", "spreadsheets", "get", text=False, **env)
+    assert result.returncode == 4 and result.stdout == stdout and result.stderr == b""
+    assert_google_calls(world, account)
+
+
+def test_unwritable_owner_retry_log_does_not_change_the_result(world):
+    google_results(world, b'{"error":{"code":403}}\n', 4)
+    # A directory at the log file path makes the append fail even when tests run as root.
+    (world / RETRY_LOG).mkdir(parents=True)
+    result = run(world, "gws", "sheets", "spreadsheets", "get", **POD)
+    assert result.returncode == 0 and result.stdout == '{"result":"owner"}\n'
+    assert result.stderr == "gws: growth-lead was refused (403); ran as fc.\n"
+    assert_google_calls(world, "growth-lead", "fc")
 
 
 def test_secondary_workspace_keeps_its_existing_route_until_configured(world, monkeypatch):

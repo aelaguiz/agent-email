@@ -17,7 +17,7 @@ Each machine keeps its own records in `~/.agent-email/`. Gmail is the only thing
 
 **The shape.** `agent-email send` and `reply` always send HTML, built by `compose.py` from the agent's light Markdown (or its own HTML): an optional label saying what kind of email it is, the body, and a sign-off with the sender's name. Plain text never goes out, because Gmail re-wraps it at about 69 characters on the way, so on a phone every line breaks twice (seen November 11, 2026 on every plain-text agent email in the owner's inbox). Lines inside a paragraph or list item are joined, a link alone on its line becomes a button, and the subject is collapsed to one line.
 
-A send (`gmail +send`, `+reply`, `+reply-all`, `+forward`, `users messages send`, `users drafts send`) runs as a child so `gws-account` can record the Gmail ID. Commands that pass the wrapper's checks and send no mail, including drafts and dry runs, go straight to `gws` via `exec`.
+A send (`gmail +send`, `+reply`, `+reply-all`, `+forward`, `users messages send`, `users drafts send`) runs as a child so `gws-account` can record the Gmail ID. Pod document commands also run as children so the wrapper can check their results. Other commands that pass the wrapper's checks, including drafts and dry runs, go straight to `gws` via `exec`.
 
 After a send, it starts `agent-email record` detached. That writes a send record with what approvals' delivery code needs: runtime, session id, working folder and Herdr pane, all read from the session's own environment. It then adds the label `agent-email/from-<machine>` to the sent email. The email has already gone by then, so nothing here can fail a send. A label that fails is flagged in the record, and the listener retries it.
 
@@ -127,10 +127,12 @@ Silence reads as handled, so silence has to mean that. The agent's own answer is
 
 Each account has a grant file, and `gws-<account>` uses it with a token cache in `~/.config/gws-agents/<account>/`. It never touches the keychain, which is locked over ssh and from scheduled jobs. An account with no grant refuses to run rather than falling through to another identity, and a path that never exists stops gws falling back to the machine's gcloud login.
 
-For bare `gws sheets`, `slides`, `docs` and `drive`, the pod launcher passes `PD_GWS_WORKSPACE`, `PD_GWS_SEAT`, `PD_GWS_ROLE` and `PD_GWS_VERSION=1`. The wrapper reads `gws-documents.json` next to the workspace's `config.json` on every call. An exact seat entry wins over its base role. Existing sessions can use their interactive or owner seat and desktop sessions can use `PD_GWS_HOME=<workspace>/<seat>`. Optional aliases map older names to seats. Only account selection changes. The CLI receives the original arguments.
+For bare `gws sheets`, `slides`, `docs` and `drive`, the pod launcher passes `PD_GWS_WORKSPACE`, `PD_GWS_SEAT`, `PD_GWS_ROLE` and `PD_GWS_VERSION=1`. The wrapper reads `gws-documents.json` next to the workspace's `config.json` on every call. An exact seat entry wins over its base role. Existing sessions can use their interactive or owner seat and desktop sessions can use `PD_GWS_HOME=<workspace>/<seat>`. Optional aliases map older names to seats. The CLI receives the original arguments.
 
 ```json
 {"version":"1","workspace":"example","roles":{"growth-lead":"chief"},"aliases":{"old-name":"growth-lead"}}
 ```
+
+If a pod document command fails with JSON error code 401, 403 or 404, the wrapper runs the same arguments once with the workspace's default owner grant, if it exists. An empty `gws drive files list` also triggers an owner search. If that search fails or finds zero files, the wrapper returns the seat's empty result. If both accounts fail on a refused command, it prints both responses and returns the seat's exit code. When the owner retry supplies the result, the wrapper reports the account on stderr and appends a best-effort entry to `~/.agent-email/logs/gws-owner-retry.log`.
 
 `gws auth login` is refused through these commands. A new grant is made and exported separately (see the README).
