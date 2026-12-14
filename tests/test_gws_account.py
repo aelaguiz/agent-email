@@ -105,6 +105,25 @@ def test_pod_copy_inherits_role_unless_explicitly_assigned(world, seat, expected
     assert not (world / "called").exists()
 
 
+@pytest.mark.parametrize("roles,pod,expected", [
+    ({"growth-lead": "growth-lead"}, "POD-1127", "growth-lead"),
+    ({"growth-lead": "growth-lead", "pod-1127-job-lead": "chief"}, "POD-1127", "chief"),
+    ({"growth-lead": "growth-lead"}, "POD-1128", None),
+    ({}, "POD-1127", None),
+])
+def test_temporary_document_seat_preserves_identity_and_uses_approved_mapping(world, roles, pod, expected):
+    assignments(world, roles=roles)
+    seat = "pod-1127-job-lead"
+    env = {**POD, "PD_GWS_SEAT": seat, "PD_OWNER_SEAT": seat, "PD_OWNER_POD": pod, "PD_OWNER_MEMBER": "M-1983"}
+    result = run(world, "gws", "--pod-documents", **env)
+    if expected is None:
+        assert result.returncode == 78 and result.stderr
+    else:
+        assert result.returncode == 0, result.stderr
+        assert json.loads(result.stdout) == dict(workspace="example", seat=seat, version="1", account=expected)
+    assert not (world / "called").exists()
+
+
 @pytest.mark.parametrize("legacy", [
     {"PD_OWNER_SEAT": "growth-lead", "PD_OWNER_POD": "growth"},
     {"POD_INTERACTIVE_DEFAULT_SEAT": "growth-lead"},

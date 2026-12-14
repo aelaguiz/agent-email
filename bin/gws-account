@@ -231,8 +231,11 @@ def document_context():
     # A legacy owner can be a git alias, and outside mirrors can have different names.
     if not version:
         seat = mapping.get("aliases", {}).get(seat, seat)
-    if env.get("PD_OWNER_POD") and not interactive and not seat.startswith(env["PD_OWNER_POD"] + "-"):
-        die("gws: pod and seat disagree. Relaunch with the intended seat.")
+    pod = env.get("PD_OWNER_POD")
+    if pod and not interactive and not seat.startswith(pod + "-"):
+        # A job's record keeps POD-123 while its native seats use pod-123-job-….
+        if not (re.fullmatch(r"POD-[1-9][0-9]*", pod) and seat.startswith(pod.lower() + "-job-")):
+            die("gws: pod and seat disagree. Relaunch with the intended seat.")
     roles = mapping["roles"]
     key = seat if seat in roles else role
     account = roles.get(key)
