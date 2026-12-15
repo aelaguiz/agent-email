@@ -59,7 +59,8 @@ def test_an_email_with_an_allowed_purpose_sends_as_before(purpose, home, monkeyp
     monkeypatch.setattr(cli.subprocess, "run", run)
     monkeypatch.setenv("GIT_AUTHOR_NAME", "Growth lead")
     monkeypatch.setattr(cli.sys, "argv", ["agent-email", "send", "--for", purpose, "--subject", "News",
-                                        "--body", "**Update**", "--cc", "pat@example.net", "-a", "report.pdf"])
+                                        "--body", "**Update**", "--from", "chief@example.com",
+                                        "--cc", "pat@example.net", "-a", "report.pdf"])
 
     with pytest.raises(SystemExit) as result:
         cli.main()
@@ -67,7 +68,7 @@ def test_an_email_with_an_allowed_purpose_sends_as_before(purpose, home, monkeyp
     assert result.value.code == 0
     assert calls == [([cli.gws("chief"), "gmail", "+send", "--to", "owner@example.org", "--subject", "News",
                        "--body", cli.compose.email("**Update**", signer="Growth lead"), "--html",
-                       "--from", "Growth lead <chief@example.com>", "--cc", "pat@example.net", "-a", "report.pdf"], {})]
+                       "--from", "chief@example.com", "--cc", "pat@example.net", "-a", "report.pdf"], {})]
 
 
 @pytest.fixture

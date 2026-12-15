@@ -502,8 +502,10 @@ def cmd_record(a):
     me = me_here()   # a pod member's reply goes to its tab (approvals' pods.py), whatever session it runs in then
     machine = config.machine()["name"]
     account = Account(a.account, s)
+    watched_mailbox = a.account in s["mailboxes"]
     record = {"gmail_id": gmail_id, "thread_id": result.get("threadId"), "account": a.account, "kind": a.kind,
-              "machine": machine, "sent_at": records.iso(), "reach": me, "label_pending": bool(me["session_id"])}
+              "machine": machine, "sent_at": records.iso(), "reach": me,
+              "label_pending": bool(me["session_id"]) and watched_mailbox}
     if result.get("message", {}).get("id"):           # a sent draft answers with the message inside
         record["gmail_id"] = result["message"]["id"]
         record["thread_id"] = result["message"].get("threadId")
@@ -513,7 +515,7 @@ def cmd_record(a):
     except GmailError:
         pass
     records.write(records.sent_path(a.account, record["gmail_id"]), record)
-    if me["session_id"]:
+    if me["session_id"] and watched_mailbox:
         try:
             account.add_label(record["gmail_id"], FROM_LABEL + machine)
             record["label_pending"] = False

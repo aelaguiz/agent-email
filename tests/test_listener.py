@@ -395,6 +395,126 @@ def test_relabel_error_does_not_block_queue_pending(home):
     assert records.load_sent("chief", "sent1")["label_pending"]
 
 
+def test_relabel_skips_existing_pending_records_outside_watched_mailboxes(home):
+    l = make(home)
+    unwatched_calls = []
+
+    class UnwatchedAccount:
+        def add_label(self, message_id, name):
+            unwatched_calls.append((message_id, name))
+            raise listener.GmailError("POST labels: 403 insufficientPermissions")
+
+    l.accounts["fc"] = UnwatchedAccount()
+    for gid in ("owner-sent-1", "owner-sent-2", "owner-sent-3"):
+        records.write(records.sent_path("fc", gid), {
+            "gmail_id": gid, "thread_id": "t-owner", "account": "fc", "kind": "send",
+            "machine": "m5", "sent_at": records.iso(), "reach": {"session_id": "s1"}, "label_pending": True,
+        })
+    l.relabel()
+    assert unwatched_calls == []
+    assert sorted(r["gmail_id"] for r in records.all_sent() if r["account"] == "fc") == [
+        "owner-sent-1", "owner-sent-2", "owner-sent-3",
+    ]
+
+
+def test_relabel_malformed_pending_record_never_blocks_later_labels_or_queue_pending(home):
+    l = make(home)
+    l.next_login_check = float("inf")
+    # Malformed pending record (missing "account") sorts before the good watched record ("chief/sent1").
+    records.write(records.sent_path("aaa-bad", "bad1"), {"gmail_id": "bad1", "label_pending": True})
+    sent("sent1")
+    rec = records.load_sent("chief", "sent1")
+    rec["label_pending"] = True
+    records.write(records.sent_path("chief", "sent1"), rec)
+    l.fake.put("sent1", [], [])
+    l.fake.put("r1", s.DEFAULT_SENDER + s.h(Subject="Re: hi", **{"In-Reply-To": "<m1>"}), ["INBOX"])
+
+    l.sweep()
+    assert ("sent1", listener.FROM_LABEL + "m5") in l.fake.added
+    assert not records.load_sent("chief", "sent1")["label_pending"]
+    item = only_item()
+    assert l.queue.get_nowait() == item["ref"]
+
+
+def test_cmd_record_skips_machine_label_for_unwatched_account_but_preserves_record_and_answered_at(home, monkeypatch):
+    from types import SimpleNamespace
+    from agent_email import cli
+
+    add_calls = []
+
+    class FakeAccount:
+        def __init__(self, name, s):
+            self.name = name
+
+        def metadata(self, gmail_id):
+            return {"payload": {"headers": s.h(Subject="Follow-up", To="owner@example.com")}}
+
+        def add_label(self, gmail_id, name):
+            add_calls.append((self.name, gmail_id, name))
+            raise listener.GmailError("403 insufficientPermissions")
+
+    records.write(records.inbound_path("EM-u1"), {
+        "ref": "EM-u1", "gmail_id": "in-u1", "thread_id": "t-unwatched", "account": "fc", "answered_at": None,
+    })
+    monkeypatch.setattr(cli, "Account", FakeAccount)
+    monkeypatch.setattr(cli, "me_here", lambda: {"session_id": "sess-1", "runtime": "claude"})
+    cli.cmd_record(SimpleNamespace(account="fc", kind="send", result=json.dumps({"id": "out-u1", "threadId": "t-unwatched"})))
+
+    saved = records.load_sent("fc", "out-u1")
+    assert saved is not None
+    assert saved["label_pending"] is False
+    assert saved["subject"] == "Follow-up"
+    assert add_calls == []
+    assert records.load_inbound("EM-u1")["answered_at"] is not None
+
+
+def test_cmd_record_and_relabel_handle_watched_ordinary_reply_routing_and_transient_retry(home, monkeypatch):
+    from types import SimpleNamespace
+    from agent_email import cli
+
+    l = make(home)
+    l.next_login_check = float("inf")
+    state = {"fail_once": True}
+
+    class RecordingWatchedAccount:
+        def __init__(self, name, cfg):
+            self.name = name
+
+        def metadata(self, gmail_id):
+            return {"payload": {"headers": s.h(Subject="Status", To="owner@example.org")}}
+
+        def add_label(self, gmail_id, name):
+            if state["fail_once"]:
+                state["fail_once"] = False
+                raise listener.GmailError("503 transient")
+            l.fake.add_label(gmail_id, name)
+
+    records.write(records.inbound_path("EM-w1"), {
+        "ref": "EM-w1", "gmail_id": "in-w1", "thread_id": "t-watched", "account": "chief", "answered_at": None,
+    })
+    l.fake.put("out-w1", s.h(**{"Message-ID": "<out-w1>"}), [], rfc="out-w1")
+    monkeypatch.setattr(cli, "Account", RecordingWatchedAccount)
+    monkeypatch.setattr(cli, "me_here", lambda: {"session_id": "sess-2", "runtime": "claude"})
+
+    # 1. Transient failure during cmd_record keeps label_pending=True while preserving record & answered_at.
+    cli.cmd_record(SimpleNamespace(account="chief", kind="send", result=json.dumps({"id": "out-w1", "threadId": "t-watched"})))
+    assert records.load_sent("chief", "out-w1")["label_pending"] is True
+    assert records.load_inbound("EM-w1")["answered_at"] is not None
+
+    # 2. Listener.relabel() retries watched mailbox, clears label_pending, and enables find_owner() reply routing.
+    l.relabel()
+    assert records.load_sent("chief", "out-w1")["label_pending"] is False
+    assert ("out-w1", listener.FROM_LABEL + "m5") in l.fake.added
+    assert listener.find_owner(l.fake, s.h(**{"In-Reply-To": "<out-w1>"})) == ("m5", "out-w1")
+
+    # 3. Ordinary watched send succeeds immediately on first try.
+    l.fake.put("out-w2", s.h(**{"Message-ID": "<out-w2>"}), [], rfc="out-w2")
+    cli.cmd_record(SimpleNamespace(account="chief", kind="send", result=json.dumps({"id": "out-w2", "threadId": "t-watched-2"})))
+    assert records.load_sent("chief", "out-w2")["label_pending"] is False
+    assert ("out-w2", listener.FROM_LABEL + "m5") in l.fake.added
+    assert listener.find_owner(l.fake, s.h(**{"In-Reply-To": "<out-w2>"})) == ("m5", "out-w2")
+
+
 class LoginAccount:
     def __init__(self, error=None):
         self.error = error
