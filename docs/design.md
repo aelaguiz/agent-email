@@ -127,7 +127,7 @@ Silence reads as handled, so silence has to mean that. The agent's own answer is
 
 Each account has a grant file, and `gws-<account>` uses it with a token cache in `~/.config/gws-agents/<account>/`. It never touches the keychain, which is locked over ssh and from scheduled jobs. An account with no grant refuses to run rather than falling through to another identity, and a path that never exists stops gws falling back to the machine's gcloud login.
 
-For bare `gws sheets`, `slides`, `docs` and `drive`, the pod launcher passes `PD_GWS_WORKSPACE`, `PD_GWS_SEAT`, `PD_GWS_ROLE` and `PD_GWS_VERSION=1`. The wrapper reads `gws-documents.json` next to the workspace's `config.json` on every call. An exact seat entry wins over its base role. Existing sessions can use their interactive or owner seat and desktop sessions can use `PD_GWS_HOME=<workspace>/<seat>`. Optional aliases map older names to seats. The CLI receives the original arguments.
+For bare `gws sheets`, `slides`, `docs` and `drive`, the pod launcher passes `PD_GWS_WORKSPACE`, `PD_GWS_SEAT`, `PD_GWS_ROLE` and `PD_GWS_VERSION=1`. The wrapper reads `gws-documents.json` next to the workspace's `config.json` on every call. An exact seat entry wins over its base role, and an optional `default` names the account for any seat the map doesn't list. Existing sessions can use their interactive or owner seat and desktop sessions can use `PD_GWS_HOME=<workspace>/<seat>`. Optional aliases map older names to seats. The CLI receives the original arguments.
 
 ```json
 {"version":"1","workspace":"example","roles":{"growth-lead":"chief"},"aliases":{"old-name":"growth-lead"}}

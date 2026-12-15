@@ -239,7 +239,8 @@ def document_context():
             die("gws: pod and seat disagree. Relaunch with the intended seat.")
     roles = mapping["roles"]
     key = seat if seat in roles else role
-    account = roles.get(key)
+    # A workspace whose seats share one login names it once, so a new seat or temporary pod needs no map refresh.
+    account = roles.get(key, mapping.get("default"))
     if not isinstance(account, str) or not re.fullmatch(r"[\w.-]+", account) or account in (".", ".."):
         die(f"gws: no approved document account for {seat}. Check the role assignment.")
     return workspace, {"workspace": mapping["workspace"], "version": mapping["version"], "seat": seat, "account": account}

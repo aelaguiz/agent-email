@@ -153,6 +153,13 @@ def test_interactive_home_opened_directly(world, monkeypatch):
     assert json.loads(run(world, "gws", "--pod-documents").stdout)["account"] == "growth-lead"
 
 
+def test_a_seat_the_map_does_not_name_uses_its_default(world):
+    assignments(world, roles={"growth-special": "chief"}, default="growth-lead")
+    for seat, expected in [("growth-lead", "growth-lead"), ("growth-special", "chief")]:
+        env = {**POD, "PD_GWS_SEAT": seat, "PD_GWS_ROLE": seat}
+        assert json.loads(run(world, "gws", "--pod-documents", **env).stdout)["account"] == expected
+
+
 @pytest.mark.parametrize("env,map_changes", [
     (POD, None),
     (POD, {"roles": {}}),
