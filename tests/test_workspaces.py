@@ -444,3 +444,15 @@ def test_approvals_m3a_pin_imports_and_supports_multi_company_pod_homes(tmp_path
     assert Path(found[0]).resolve() == pod_bin.resolve()
     assert found[1] == "paid"
     assert Path(found[2]).resolve() == seat.resolve()
+
+
+def test_seat_outside_its_folders_uses_the_workspace_of_its_pod_base_site(two_workspaces, monkeypatch):
+    w = two_workspaces
+    cfg = json.loads((w.cj / "config.json").read_text())
+    (w.cj / "config.json").write_text(json.dumps({**cfg, "pod_dashboard_url": "https://pods.cratejoy.test"}))
+    scratch = w.tmp / "elsewhere"
+    monkeypatch.setenv("POD_DASHBOARD_URL", "https://pods.cratejoy.test/")
+    assert config.choose(cwd=scratch) == w.cj
+    monkeypatch.setenv("POD_DASHBOARD_URL", "https://pods.other.test")
+    assert config.choose(cwd=scratch) == w.root
+    assert config.choose(cwd=w.agentspace) == w.cj

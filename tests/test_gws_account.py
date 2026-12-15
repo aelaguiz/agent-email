@@ -548,3 +548,20 @@ def test_subworkspace_uses_own_grants_config_dir_root_machine_and_forwards_env(w
     gws_env2 = (world / "env").read_text()
     assert f"GOOGLE_WORKSPACE_CLI_CREDENTIALS_FILE={cj_grants}/gws-chief-credentials.json" in gws_env2
     assert f"GOOGLE_WORKSPACE_CLI_CONFIG_DIR={world}/.config/gws-agents/cratejoy/chief" in gws_env2
+
+
+def test_seat_outside_its_folders_uses_the_workspace_of_its_pod_base_site(world):
+    other, grants = world / ".agent-email" / "other", world / "other-grants"
+    other.mkdir()
+    grants.mkdir()
+    (grants / "gws-side-credentials.json").write_text("{}")
+    (other / "config.json").write_text(json.dumps({
+        "workspaces": [str(world / "repo")], "default_account": "side", "owner_accounts": {"side": None},
+        "grants_dir": str(grants), "pod_dashboard_url": "https://pods.other.test"}))
+    (world / "elsewhere").mkdir()
+    for site, expected in (("https://pods.other.test", grants), ("https://pods.main.test", world / "grants")):
+        p = subprocess.run([PYTHON, str(world / "bin" / "gws-side"), "drive", "files", "list"], cwd=world / "elsewhere",
+                           env={"HOME": str(world), "PATH": os.environ["PATH"], "POD_DASHBOARD_URL": site},
+                           capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        assert p.returncode == 0, p.stderr
+        assert str(expected / "gws-side-credentials.json") in (world / "env").read_text()

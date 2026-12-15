@@ -269,7 +269,15 @@ def choose(cwd=None, domain=None):
                 if parent.name == "workspace" and d.name.lower() in labels and len(d.parts) > best_depth:
                     best, best_depth = h, len(d.parts)
 
-    return best if best is not None else ROOT
+    if best is not None:
+        return best
+    # A pod seat working outside its company's folders (its own scratch folder, say) still belongs to the Pod Base
+    # site it was launched for.
+    site = os.environ.get("POD_DASHBOARD_URL", "").strip().rstrip("/").lower()
+    for h, s in subs if site else ():
+        if str(s.get("pod_dashboard_url") or "").strip().rstrip("/").lower() == site:
+            return h
+    return ROOT
 
 
 def grant_path(account, s=None):

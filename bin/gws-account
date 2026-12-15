@@ -135,7 +135,17 @@ def choose_workspace(here=None):
                 if (is_pod_homes or is_ws_parent) and os.path.basename(d).lower() in labels:
                     if len(_parts(d)) > best_depth:
                         best, best_depth = folder, len(_parts(d))
-    return best or ROOT
+    return best or _site_workspace(subs) or ROOT
+
+
+def _site_workspace(subs):
+    """A pod seat working outside its company's folders (its own scratch folder, say) still belongs to the Pod Base
+    site it was launched for, so a workspace naming that site wins over the main one."""
+    site = os.environ.get("POD_DASHBOARD_URL", "").strip().rstrip("/").lower()
+    for folder, s in subs if site else ():
+        if str(s.get("pod_dashboard_url") or "").strip().rstrip("/").lower() == site:
+            return folder
+    return None
 
 
 def workspace_name(workspace):
