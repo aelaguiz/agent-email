@@ -389,7 +389,20 @@ def cmd_running(a):
 def cmd_adopt(a):
     """The receiving end of a handoff: the email, now this machine's to deliver to the agent it was handed to."""
     item = json.loads(sys.stdin.read())
-    folder = identity.agent_folders().get(item["agent_id"])
+    s = config.settings()
+    seat = identity.inbound_seat_for_agent(item["agent_id"], s)
+    if seat:
+        if seat["machine"] != config.machine()["name"]:
+            sys.exit(f"{seat['agent_id']} takes mail on {seat['machine']}.")
+        existing = records.load_inbound(item["ref"])
+        if existing and existing.get("inbound_seat_machine") == seat["machine"]:
+            return
+        records.save_inbound({**item, "agent_id": seat["agent_id"], "folder": seat["folder"],
+                              "inbound_seat_machine": seat["machine"]})
+        return
+    if item.get("inbound_seat_machine"):
+        sys.exit(f"No standing email seat named {item['agent_id']} on this machine.")
+    folder = identity.agent_folders(s).get(item["agent_id"])
     if not folder:
         sys.exit(f"No agent named {item['agent_id']} on this machine.")
     records.save_inbound({**item, "folder": folder})
@@ -444,31 +457,38 @@ def cmd_handoff(a):
     machine), as an email of its own: it reads it, and its answer goes in his thread and brings his next reply back."""
     s = config.settings()
     item = inbound_or_die(a.ref)
-    folders = identity.agent_folders(s)
-    if a.agent not in folders:
+    seat = identity.inbound_seat_for_agent(a.agent, s)
+    agent_id = seat["agent_id"] if seat else a.agent
+    folder = seat["folder"] if seat else identity.agent_folders(s).get(agent_id)
+    if not folder:
         sys.exit(f"No agent named {a.agent}; agents are named in each repository's .agent-identities.json.")
-    moved = {**item, "agent_id": a.agent, "kind": "handoff", "reach": None, "sent_id": None, "attempts": 0,
+    moved = {**item, "agent_id": agent_id, "folder": folder, "kind": "handoff", "reach": None, "sent_id": None, "attempts": 0,
              "next_try": records.iso(), "notified_at": None, "read_at": None, "answered_at": None, "warned": False,
              "handed_from": item.get("agent_id")}
+    moved.pop("inbound_seat_machine", None)
     here = config.machine()["name"]
-    target = here if runs_here(folders[a.agent]) else None
-    for name, route in s["machines"].items():
-        if target or name == here:
-            continue
-        r = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", route,
-                            remote_command("running", a.agent)], capture_output=True, text=True)
-        if r.stdout.strip() == "yes":
-            target = name
-    target = target or s["home_machine"]
+    if seat:
+        target = seat["machine"]
+        moved["inbound_seat_machine"] = target
+    else:
+        target = here if runs_here(folder) else None
+        for name, route in s["machines"].items():
+            if target or name == here:
+                continue
+            r = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", route,
+                                remote_command("running", agent_id)], capture_output=True, text=True)
+            if r.stdout.strip() == "yes":
+                target = name
+        target = target or s["home_machine"]
     if target == here:
-        records.save_inbound({**moved, "folder": folders[a.agent]})
+        records.save_inbound(moved)
     else:
         r = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", s["machines"][target],
                             remote_command("adopt")], input=json.dumps(moved), capture_output=True, text=True)
         if r.returncode:
             sys.exit(f"Couldn't hand it to {target}: {(r.stderr or r.stdout).strip()[-200:]}")
         records.inbound_path(item["ref"]).unlink(missing_ok=True)
-    print(f"Handed to {a.agent}, on {target}. It reads it as its own email, and its answer goes in his thread.")
+    print(f"Handed to {agent_id}, on {target}. It reads it as its own email, and its answer goes in his thread.")
 
 
 def cmd_inbox(a):
@@ -492,9 +512,17 @@ def cmd_sent(a):
         print(f"{records.ref_for(item['gmail_id'])}  {when}  {compose.subject(item.get('subject') or '')}")
 
 
+def cmd_recorded_copy(a):
+    s = config.settings()
+    seat = identity.inbound_seats(s).get(a.mailbox)
+    if seat and seat.get("copy_via") and seat["machine"] == config.machine()["name"]:
+        print("yes" if records.recorded_copy(a.digest, seat, s) else "no")
+
+
 def cmd_record(a):
     """Called by gws-account after a send. Detached, so it can take its time."""
     result = json.loads(a.result)
+    result = result.get("message") or result
     gmail_id = result.get("id")
     if not gmail_id:
         return
@@ -506,11 +534,10 @@ def cmd_record(a):
     record = {"gmail_id": gmail_id, "thread_id": result.get("threadId"), "account": a.account, "kind": a.kind,
               "machine": machine, "sent_at": records.iso(), "reach": me,
               "label_pending": bool(me["session_id"]) and watched_mailbox}
-    if result.get("message", {}).get("id"):           # a sent draft answers with the message inside
-        record["gmail_id"] = result["message"]["id"]
-        record["thread_id"] = result["message"].get("threadId")
     try:
         headers = account.metadata(record["gmail_id"])["payload"]["headers"]
+        if a.account in s["owner_accounts"]:
+            record["message_id_digest"] = sender.message_id_digest(headers)
         record["subject"], record["to"] = sender.value(headers, "subject"), sender.value(headers, "to")
     except GmailError:
         pass
@@ -661,6 +688,10 @@ def main(argv=None):
     q = sub.add_parser("running", help="whether an agent has a session on this machine (used by handoff)")
     q.add_argument("agent")
     q.set_defaults(fn=cmd_running)
+    q = sub.add_parser("recorded-copy", help="check a copied message against this seat's outgoing records")
+    q.add_argument("mailbox")
+    q.add_argument("digest")
+    q.set_defaults(fn=cmd_recorded_copy)
     sub.add_parser("adopt", help="take a handed-off email from standard input (used by handoff)").set_defaults(fn=cmd_adopt)
     q = sub.add_parser("repoint", help="send replies meant for session OLD to session NEW, which has taken over its work; a pod member needs none, its tab decides")
     q.add_argument("old")

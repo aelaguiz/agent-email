@@ -34,15 +34,16 @@ def ensure_herdr(session):
     router.ensure_herdr(session)
 
 
-def tell_session(item, notice):
+def tell_session(item, notice, *, resume=True):
     """A reply to an email a session sent, or an agent with one running session: approvals' delivery does it all."""
     _use_our_settings()
-    ensure_herdr(herdr_session())
+    if resume:
+        ensure_herdr(herdr_session())
     reach = dict(item["reach"])
     reach["host"] = approvals.config.hostname()      # ownership is already settled, so this is always this machine
     reach["tab_label"] = "email"
     return router.deliver(reach, notice, item["ref"], request_id=item.get("sent_id") or item["ref"],
-                          needle=f"agent-email read {item['ref']}")
+                          needle=f"agent-email read {item['ref']}", resume=resume)
 
 
 def running_session(folder):
@@ -107,7 +108,31 @@ def start_session(item, notice, sleep=time.sleep, clock=time.monotonic):
     return router.Result("retry", "sent, but not seen in the transcript yet")
 
 
+def tell_inbound_seat(item, notice):
+    if config.machine()["name"] != item["inbound_seat_machine"]:
+        return router.Result("waiting", "its standing seat takes mail on another machine")
+    ref, folder = item["ref"], item["folder"]
+    if (reach := item.get("reach")) and router.already_delivered(reach, ref, needle=f"agent-email read {ref}"):
+        return router.Result("delivered", "already in the transcript")
+    if folder != os.path.realpath(folder) or not os.path.isdir(folder):
+        return router.Result("waiting", "its standing seat folder is unavailable")
+    sessions = {(runtime, sid, pid) for runtime in RUNTIMES for pid, sid, cwd in transcripts.live_sessions(runtime)
+                if cwd and os.path.realpath(cwd) == folder}
+    if len(sessions) != 1:
+        return router.Result("waiting", "its standing seat does not have one running session")
+    runtime, sid, pid = sessions.pop()
+    if not (location := router.find_pane_for_pid(pid)):
+        return router.Result("waiting", "couldn't find its standing seat's pane")
+    hs, pane = location
+    reach = {"agent": item["agent_id"], "runtime": runtime, "session_id": sid, "cwd": folder,
+             "herdr_session": hs, "herdr_pane": pane}
+    records.update_inbound(ref, reach=reach)
+    return tell_session({**item, "reach": reach}, notice, resume=False)
+
+
 def deliver(item, notice):
+    if item.get("inbound_seat_machine"):
+        return tell_inbound_seat(item, notice)
     if item.get("reach"):
         return tell_session(item, notice)
     try:

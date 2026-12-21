@@ -162,6 +162,43 @@ def mailboxes(s=None):
             for account, box in s["mailboxes"].items()]
 
 
+def inbound_seats(s):
+    """Standing destinations for new mail, separate from the mailbox's sending identity."""
+    seats = {}
+    for account, box in s["mailboxes"].items():
+        if not (seat := box.get("inbound_seat")):
+            continue
+        folder = os.path.expanduser(seat["folder"])
+        real = os.path.realpath(folder)
+        if not os.path.isabs(folder) or real in (os.path.sep, os.path.realpath(Path.home())):
+            raise config.ConfigError(f"{account}: inbound_seat needs a dedicated absolute folder")
+        shared = folder_rule(os.path.expanduser(box["folder"]), s)["account"]
+        seats[account] = {**seat, "folder": real, "shared_account": shared}
+    return seats
+
+
+def inbound_seat_for_agent(agent_id, s):
+    return next((seat for seat in inbound_seats(s).values()
+                 if agent_id in (seat["agent_id"], *seat.get("aliases", []))), None)
+
+
+def inbound_seat_for_address(address, box, seats, s):
+    address = (address or "").strip().lower()
+    local, _, domain = address.partition("@")
+    base, _, tag = local.partition("+")
+    for account, seat in seats.items():
+        if box["account"] not in (account, seat["shared_account"]):
+            continue
+        names = (seat["agent_id"].lower(), *(name.lower() for name in seat.get("aliases", [])))
+        if address == address_of(account, s).lower():
+            return seat
+        if domain == s["agent_domain"].lower() and local in names:
+            return seat
+        if tag in names and f"{base}@{domain}" == box["address"].lower():
+            return seat
+    return None
+
+
 def agent_for_address(address, s=None):
     """(agent id, folder) when an address is an agent's own, <agent id>@<agent_domain>, rather than a configured
     mailbox's. Google routes mail for those addresses into a shared mailbox, and this says whose it is."""

@@ -84,6 +84,8 @@ Use a ref from `agent-email sent` to add a correction that changes the owner's d
 
 To give an agent an instruction, email its address. An agent with its own account has one. Any other agent can be reached through a shared mailbox with a plus address: `chief+cfo-specialist@example.com` goes to the agent named `cfo-specialist`.
 
+A mailbox can use [a standing seat](docs/design.md#standing-seats) for new mail, unmatched replies and handoffs. The configured machine queues that mail until the agent's session is running in its dedicated folder.
+
 ## Pod documents
 
 In a pod, use `gws sheets`, `gws slides`, `gws docs` and `gws drive` for document work. Run `gws --pod-documents` to check the seat and its assigned account locally. A missing assignment or seat grant stops the command. If Google returns 401, 403 or 404, or a Drive file search returns an empty file list, `gws` tries once with the workspace's default owner grant if available. A successful retry names the owner account on stderr. Gmail, named commands such as `gws-chief`, and personal sessions keep their existing account selection.

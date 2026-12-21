@@ -8,6 +8,10 @@
 
 The send and reply tests check that a missing `--for`, `--for yes` or `--for nothing` exits 2 without calling Gmail, including sends to a team list. The send tests check the Gmail command for allowed purposes; the reply tests check it for both received and sent refs, including removal of the original From address when an agent replies to its own email. The `sent` tests check that an agent sees its own sends across sessions, newest first.
 
+Tests in `tests/test_recorded_copy.py` exercise the send recorder, an exact match from another mailbox, a missing match, an unavailable machine and a reply that belongs to the original sender.
+
+`tests/test_inbound_seat.py` uses synthetic Gmail metadata and a mocked session to check that direct and alias mail waits for the standing seat on its assigned machine, survives a listener restart and gets one notice. It also checks that a handoff to either seat name skips the retired session and that replies with a known sender keep their original reach.
+
 ## Live scenarios
 
 Unit tests can't prove the live path. A change to delivery, routing, the listener or the sender check is seen working here before it's done.

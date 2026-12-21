@@ -75,6 +75,30 @@ Either way, a pod member's new email goes to the member in its tab, its first co
 
 Two machines running the same agent at once could both take the same email if they look within the same few seconds. Each checks the label first, which closes most of that gap.
 
+### Standing seats
+
+A mailbox can set `inbound_seat` to route new mail and replies without a known sender to a standing agent. This setting lives inside the mailbox entry:
+
+```json
+{
+  "inbound_seat": {
+    "agent_id": "finance-lead",
+    "folder": "~/standing/finance",
+    "machine": "server",
+    "aliases": ["finance-specialist"],
+    "copy_via": "archive@example.org"
+  }
+}
+```
+
+The assigned machine watches the dedicated mailbox and the shared mailbox selected by its existing folder rule. It takes new and unmatched mail for the seat even when the session is closed. Mail to the seat's old name or its plus address reaches the same seat. The shared mailbox can identify those recipients from `X-Gm-Original-To`.
+
+The notice waits until exactly one session is running from the configured folder in a Herdr pane. Delivery uses the folder's real path and the process already running there. It never starts or resumes a session for a standing seat. Replies with a known sender still go to the session that sent their email. Sending accounts and grants still come from the existing sender settings.
+
+### Copies of recorded sends
+
+A standing seat can specify `copy_via`, an alias that forwards copies to its shared mailbox. This setting gives the seat no mail addressed to the alias. For new or unmatched mail through that alias, the listener asks the configured machine whether the Message-ID digest matches an owner-account send recorded from the seat folder. The lookup sends only the mailbox key and digest. A match skips the copy. A missing record, missing header or unavailable machine leaves the usual route intact. Replies with a known sender keep that sender. The recorder saves the digest from metadata it already reads after sending. Older records have no digest.
+
 ## One shared mailbox
 
 Only the configured mailboxes have Gmail. An agent's own Google login is a login only, so nobody pays for an inbox it doesn't read, and a new agent needs no setup here. It sends from its folder's mailbox under its own name. Google routes mail for its address (`<agent>@<agent_domain>`) into a shared mailbox, and the listener gives each email to the agent it was sent to, reading that from `X-Gm-Original-To`, which Google adds when it reroutes, and from the To line, which it leaves alone. A reply to an email an agent sent from its own address, before this, has no machine label in the shared mailbox, so it reaches that agent the same way. `gws-<account> gmail` refuses with a pointer to `agent-email`, because Google's own error doesn't say where the mail went. The login check asks such an account for a token rather than a mailbox profile. Settings are read again every pass, so a change reaches a running listener within one pass.
@@ -82,6 +106,8 @@ Only the configured mailboxes have Gmail. An agent's own Google login is a login
 ## An email that reached the wrong agent
 
 He sometimes writes to the shared mailbox, or to one agent, about another's work. `agent-email handoff EM-... <agent>` makes it that agent's email: on the machine where that agent is running (asked over ssh), or the home machine if it runs nowhere, the email's record is written again for that agent and delivered like new mail, and the old record goes. The agent reads it as its own, and its answer goes in his thread, so his next reply comes back to it.
+
+For a standing seat, handoff accepts its current name or any configured alias and sends the record to its assigned machine even when the session is closed.
 
 ## Answering
 

@@ -7,6 +7,7 @@ produce is Google's own record that the mail came straight from one of the owner
 Google's verdict and asks for the exact envelope sender, a signature from the From address's own domain, and no sign
 of a mailing list.
 """
+import hashlib
 import re
 from dataclasses import dataclass
 from email.utils import getaddresses
@@ -101,3 +102,9 @@ def check(headers, labels, owner_addresses, own_mailbox=False):
     if not _signed_by_owner(signing_domains(results), sender.rsplit("@", 1)[-1], owner_domains):
         return no("isn't signed by the owner's domain")
     return Verdict(True, True, "verified")
+
+
+def message_id_digest(headers):
+    ids = [h["value"].strip() for h in headers if h["name"].lower() == "message-id"]
+    if len(ids) == 1 and ids[0]:
+        return hashlib.sha256(ids[0].encode()).hexdigest()
