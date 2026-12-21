@@ -538,6 +538,8 @@ def cmd_record(a):
         headers = account.metadata(record["gmail_id"])["payload"]["headers"]
         if a.account in s["owner_accounts"]:
             record["message_id_digest"] = sender.message_id_digest(headers)
+            if owner := os.environ.get("PD_OWNER_SEAT"):
+                record["owner_seat"] = owner
         record["subject"], record["to"] = sender.value(headers, "subject"), sender.value(headers, "to")
     except GmailError:
         pass

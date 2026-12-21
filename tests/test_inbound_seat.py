@@ -144,3 +144,16 @@ def test_handoff_to_an_absent_standing_seat_keeps_the_source_from_replaying(stan
     adopted = records.load_inbound("EM-reply2")
     assert (adopted["agent_id"], adopted["folder"], adopted["inbound_seat_machine"]) == ("finance-lead", folder, "studio")
     assert adopted["kind"] == "handoff" and not adopted["reach"] and not adopted["notified_at"]
+
+
+def test_home_notices_when_the_assigned_machine_stops(standing_seat, monkeypatch):
+    home, _ = standing_seat
+    dedicated = FakeAccount()
+    address = "ledger@example.com"
+    dedicated.put("waiting", addressed(address, address), ["INBOX"], age_minutes=600)
+    notes = []
+    monkeypatch.setattr(listener, "system_email", lambda item, text: notes.append(text))
+    for _ in range(2):
+        watch(home, "m5", FakeAccount(), dedicated).sweep()
+    assert len(notes) == 1 and "studio" in notes[0]
+    assert not list(records.all_inbound())

@@ -199,15 +199,19 @@ class Listener:
         else:
             self.settled.add(gmail_id)
 
-    def recorded_copy(self, box, headers):
+    def recorded_copy(self, box, headers, recipient_seat, age):
         """An alias can receive both genuine blind copies and copies of the seat's own sends."""
         via = (sender.value(headers, "x-gm-original-to") or "").strip().lower()
         digest = sender.message_id_digest(headers)
-        if not via or not digest:
+        if not digest:
             return False
         for name, seat in self.inbound_seats.items():
-            if box["account"] != seat["shared_account"] or via != seat.get("copy_via"):
+            alias = seat.get("copy_via", "").lower()
+            if not alias or (seat != recipient_seat and (box["account"] != seat["shared_account"] or via != alias)):
                 continue
+            # The detached send recorder may still be saving this Message-ID.
+            if age < 1:
+                return None
             if seat["machine"] == self.me:
                 return records.recorded_copy(digest, seat, self.s)
             from .cli import remote_command
@@ -227,14 +231,21 @@ class Listener:
         age = age_minutes(msg)
         if age < after_minutes:
             return
-        if self.recorded_copy(box, msg["payload"]["headers"]):
-            self.settled.add(msg["id"])
-            return
         recipient = self.addressee(box, msg, include_inbound_seat=True)
         _, folder, seat = recipient
+        copy = self.recorded_copy(box, msg["payload"]["headers"], seat, age)
+        if copy is None:
+            return
+        if copy:
+            self.settled.add(msg["id"])
+            return
         if seat:
             if seat["machine"] == self.me:
                 self.take(box, msg, kind, parent=None, recipient=recipient)
+            elif self.home:
+                self.check_waiting(box, account, msg, seat["machine"])
+            else:
+                self.settled.add(msg["id"])
         elif os.path.realpath(folder) in self.running:
             self.take(box, msg, kind, parent=None, recipient=recipient)
         elif not self.home:

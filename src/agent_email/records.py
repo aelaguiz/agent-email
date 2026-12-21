@@ -94,6 +94,12 @@ def update_inbound(ref, **changes):
 
 def recorded_copy(digest, seat, settings):
     """Only the sending seat can confirm a copy. Gmail ids differ between mailboxes."""
-    return any(rec.get("message_id_digest") == digest and
-               (cwd := (rec.get("reach") or {}).get("cwd")) and os.path.realpath(cwd) == seat["folder"]
-               for account in settings["owner_accounts"] for rec in all_sent(account))
+    for account in settings["owner_accounts"]:
+        for rec in all_sent(account):
+            if rec.get("message_id_digest") != digest:
+                continue
+            if owner := rec.get("owner_seat"):
+                return owner == seat["agent_id"]
+            cwd = (rec.get("reach") or {}).get("cwd")
+            return bool(cwd and os.path.realpath(cwd) == seat["folder"])
+    return False

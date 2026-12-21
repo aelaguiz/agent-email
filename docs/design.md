@@ -97,7 +97,7 @@ The notice waits until exactly one session is running from the configured folder
 
 ### Copies of recorded sends
 
-A standing seat can specify `copy_via`, an alias that forwards copies to its shared mailbox. This setting gives the seat no mail addressed to the alias. For new or unmatched mail through that alias, the listener asks the configured machine whether the Message-ID digest matches an owner-account send recorded from the seat folder. The lookup sends only the mailbox key and digest. A match skips the copy. A missing record, missing header or unavailable machine leaves the usual route intact. Replies with a known sender keep that sender. The recorder saves the digest from metadata it already reads after sending. Older records have no digest.
+A standing seat can specify `copy_via`, an alias that forwards copies to its shared mailbox. This setting gives the seat no mail addressed to the alias. For new or unmatched mail through that alias or directly to the seat, the listener gives the detached recorder the first minute to save the send. It asks the configured machine whether the Message-ID digest matches an owner-account send recorded by that seat. The launcher’s seat name follows the session across directory changes. Only records without a seat name use the sending folder. The lookup sends only the mailbox key and digest. A match skips the copy. A missing record, missing header or unavailable machine leaves the usual route intact. Replies with a known sender keep that sender. The recorder saves the digest from metadata it already reads after sending. Older records have no digest. The home listener uses the usual waiting notice if the assigned machine stops picking up seat mail.
 
 ## One shared mailbox
 
