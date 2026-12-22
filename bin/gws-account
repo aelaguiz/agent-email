@@ -51,16 +51,9 @@ def _iter_paths(value):
 def _workspace_paths(s):
     user_home = os.path.realpath(HOME)
     out = []
-    for key in ("workspaces", "repo_root", "pod_homes_dir", "agent_repos", "folders"):
+    for key in ("workspaces", "repo_root", "pod_homes_dir", "folders"):
         for raw in _iter_paths(s.get(key)):
             expanded = os.path.expanduser(raw)
-            real = os.path.realpath(expanded)
-            if real == user_home or real == os.sep:
-                continue
-            out.append((os.path.abspath(expanded), real))
-    for box in (s.get("mailboxes") or {}).values():
-        if isinstance(box, dict) and isinstance(box.get("folder"), str) and box["folder"].strip():
-            expanded = os.path.expanduser(box["folder"].strip())
             real = os.path.realpath(expanded)
             if real == user_home or real == os.sep:
                 continue
@@ -139,7 +132,7 @@ def choose_workspace(here=None):
 
 
 def _site_workspace(subs):
-    """A pod seat working outside its company's folders (its own scratch folder, say) still belongs to the Pod Base
+    """An agent working outside its company's folders (its own scratch folder, say) still belongs to the Pod Base
     site it was launched for, so a workspace naming that site wins over the main one."""
     site = os.environ.get("POD_DASHBOARD_URL", "").strip().rstrip("/").lower()
     for folder, s in subs if site else ():
@@ -195,36 +188,20 @@ def account_name(called_as, settings):
 
 
 def document_context():
-    """The launcher names a seat, never a credential. Read its assignment on each call."""
+    """Which login a Pod Base agent's documents use: its role's, by the role's address the launcher gave it, or the
+    company's shared one. None outside a Pod Base session. Read on each call, so nothing here remembers an agent."""
     env = os.environ
-    slug, seat, role, version = (env.get("PD_GWS_" + k) for k in ("WORKSPACE", "SEAT", "ROLE", "VERSION"))
-    interactive = env.get("POD_INTERACTIVE_AS") or env.get("POD_INTERACTIVE_DEFAULT_SEAT")
-    owner = env.get("PD_OWNER_SEAT")
-    if any(x is not None for x in (slug, seat, role, version)):
-        # Older launchers use a git alias as the owner name for some seats.
-        if not (slug and seat and role and version == "1") or (interactive and interactive != seat) \
-                or (owner and owner != seat and owner != env.get("AGENT_ID")):
-            die("gws: incomplete or conflicting document identity. Relaunch with the intended seat.")
-    else:
-        # Existing agents already carry seat identity. Do not infer a copy's base from its suffix.
-        seat = interactive or owner
-        if not seat and "PD_GWS_HOME" in env:
-            slug, _, seat = env["PD_GWS_HOME"].partition("/")
-            if not slug or not seat or "/" in seat:
-                die("gws: invalid document home. Check the pod launcher.")
-        if not seat and any(k in env for k in ("PD_OWNER_POD", "PD_LAUNCH_KIND", "POD_INTERACTIVE_OUTBOUND",
-                                               "PD_OWNER_SEAT", "POD_INTERACTIVE_AS", "POD_INTERACTIVE_DEFAULT_SEAT")):
-            die("gws: missing pod seat. Relaunch with the intended seat.")
-        if not seat:
-            # An agent opened directly at its interactive home can lack launch variables.
-            root = os.path.expanduser(env.get("POD_INTERACT_DIR") or "~/pod-interact")
-            path = os.path.relpath(os.getcwd(), root).split(os.sep)
-            if len(path) < 3 or path[0] == ".." or not os.path.isfile(os.path.join(root, *path[:3], "AGENTS.md")):
-                return None
-            slug, pod, folder = path[:3]
-            seat = pod + "-" + folder
-    if slug and not re.fullmatch(r"[\w-]+", slug):
-        die("gws: invalid workspace. Check the pod launcher.")
+    home_slug, _, home_role = env.get("PD_GWS_HOME", "").partition("/")
+    slug = env.get("PD_GWS_WORKSPACE") or home_slug
+    role = env.get("POD_INTERACTIVE_AS") or env.get("POD_INTERACTIVE_DEFAULT_SEAT") or env.get("PD_OWNER_SEAT") or home_role
+    if not role:
+        # An agent opened directly at its interactive home can lack launch variables.
+        root = os.path.expanduser(env.get("POD_INTERACT_DIR") or "~/pod-interact")
+        path = os.path.relpath(os.getcwd(), root).split(os.sep)
+        if len(path) < 3 or path[0] == ".." or not os.path.isfile(os.path.join(root, *path[:3], "AGENTS.md")):
+            return None
+        slug, pod, folder = path[:3]
+        role = pod + "-" + folder
     # Resolve from the launch workspace rather than a helper's current checkout.
     if slug:
         sub = os.path.join(ROOT, slug)
@@ -233,27 +210,13 @@ def document_context():
     else:
         here = env.get("POD_WORKSPACE_ROOT") or os.path.dirname(env.get("OPS_LOG_CONFIG", ""))
         workspace = choose_workspace(here or HOME)
-    if not version and os.path.dirname(workspace) == ROOT and not os.path.exists(os.path.join(workspace, "gws-documents.json")):
+    if os.path.dirname(workspace) == ROOT and not os.path.exists(os.path.join(workspace, "gws-documents.json")):
         return None  # An existing secondary workspace has not opted in.
     mapping = load(workspace, "gws-documents.json")
-    if not isinstance(mapping, dict) or mapping.get("version") != "1" or not isinstance(mapping.get("roles"), dict) \
-            or not mapping.get("workspace") or (slug and mapping["workspace"] != slug):
-        die("gws: incompatible document assignments. Check the map for this workspace.")
-    # A legacy owner can be a git alias, and outside mirrors can have different names.
-    if not version:
-        seat = mapping.get("aliases", {}).get(seat, seat)
-    pod = env.get("PD_OWNER_POD")
-    if pod and not interactive and not seat.startswith(pod + "-"):
-        # A job's record keeps POD-123 while its native seats use pod-123-job-….
-        if not (re.fullmatch(r"POD-[1-9][0-9]*", pod) and seat.startswith(pod.lower() + "-job-")):
-            die("gws: pod and seat disagree. Relaunch with the intended seat.")
-    roles = mapping["roles"]
-    key = seat if seat in roles else role
-    # A workspace whose seats share one login names it once, so a new seat or temporary pod needs no map refresh.
-    account = roles.get(key, mapping.get("default"))
-    if not isinstance(account, str) or not re.fullmatch(r"[\w.-]+", account) or account in (".", ".."):
-        die(f"gws: no approved document account for {seat}. Check the role assignment.")
-    return workspace, {"workspace": mapping["workspace"], "version": mapping["version"], "seat": seat, "account": account}
+    if slug and mapping["workspace"] != slug:
+        die(f"gws: {workspace} holds the document logins of {mapping['workspace']}, not {slug}. Check the pod launcher.")
+    account = mapping["roles"].get(role, mapping["default"])
+    return workspace, {"workspace": mapping["workspace"], "role": role, "account": account}
 
 
 def google_env(account, grant, settings, workspace):
@@ -363,7 +326,7 @@ def main():
     real = load_machine(workspace)["gws_bin"]
     account = doc[1]["account"] if doc else account_name(sys.argv[0], settings)
     if doc and account in (settings.get("owner_accounts") or {}):
-        die("gws: owner accounts cannot be assigned to pods. Check the document map.")
+        die("gws: owner accounts cannot be assigned to roles. Check the document map.")
     grant = os.path.join(os.path.expanduser(settings["grants_dir"]), f"gws-{account}-credentials.json")
     if not os.path.isfile(grant):
         die(f"gws-{account}: no saved grant at {grant}; refusing to run.")
@@ -383,9 +346,9 @@ def main():
             f"with `agent-email read`.")
     env = google_env(account, grant, settings, workspace)
     if doc:
-        # A seat's account can't open what only the owner holds. Google refuses before changing anything, so the same
+        # A role's account can't open what only the owner holds. Google refuses before changing anything, so the same
         # request runs once more as the owner. Any other failure is returned as it is: a write may have landed.
-        # The seat's stderr is held so a refusal the owner then answers doesn't read as a failure.
+        # That stderr is held so a refusal the owner then answers doesn't read as a failure.
         done = subprocess.run([real] + args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
         try:
             payload = json.loads(done.stdout)
@@ -415,7 +378,7 @@ def main():
                 try:
                     os.makedirs(os.path.join(ROOT, "logs"), exist_ok=True)
                     with open(os.path.join(ROOT, "logs", "gws-owner-retry.log"), "a") as f:
-                        f.write("\t".join((datetime.now(timezone.utc).isoformat(), doc[1]["seat"], account,
+                        f.write("\t".join((datetime.now(timezone.utc).isoformat(), doc[1]["role"], account,
                                            " ".join(a for a in args[:3] if not a.startswith("-")),
                                            str(code or 0))) + "\n")
                 except Exception:

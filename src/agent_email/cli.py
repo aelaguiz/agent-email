@@ -8,9 +8,9 @@ import sys
 from email.utils import getaddresses
 from pathlib import Path
 
-from approvals import pods, transcripts
+from approvals import router, transcripts
 
-from . import compose, config, identity, message, records, sender
+from . import compose, config, deliver, identity, message, records, roles, sender
 from .google import Account, GmailError
 
 FROM_LABEL = "agent-email/from-"
@@ -216,7 +216,7 @@ def check_for(a):
 def cmd_whoami(a):
     s = config.settings()
     me = identity.session()
-    account, address, to = identity.mailbox_for(me["agent_id"], me["cwd"], s)
+    account, address, to = identity.mailbox_for(me["role"], me["cwd"], s)
     print(f"Agent: {me['agent']}\nSends from: {address} (gws-{account})\nSends to: {to}")
 
 
@@ -224,7 +224,7 @@ def cmd_send(a):
     check_for(a)
     s = config.settings()
     me = identity.session()
-    account, address, to = identity.mailbox_for(me["agent_id"], me["cwd"], s)
+    account, address, to = identity.mailbox_for(me["role"], me["cwd"], s)
     routed_from = check_external_from_routing(a, s, to)
     send_from = routed_from or address
     args = [gws(account), "gmail", "+send", "--to", a.to or to, "--subject", compose.subject(a.subject),
@@ -301,14 +301,11 @@ def cmd_done(a):
 
 
 def mine(item, me):
-    """An email for this session: one its session sent or was told of, or for a pod member, one its member was sent or
-    told of in any session, since the session in its tab is the member (approvals' pods.py)."""
+    """An email for this session: one its session sent or was told of, or one for this agent or its role."""
     reach = item.get("reach") or {}
-    return bool(me.get("session_id")) and reach.get("session_id") == me["session_id"] or pods.same(reach.get("seat"), me.get("seat"))
-
-
-def me_here():
-    return dict(identity.session(), seat=pods.here())
+    same_session = me.get("session_id") and reach.get("session_id") == me["session_id"]
+    names = {name for name in (me.get("role"), me.get("member")) if name}
+    return bool(same_session or names & {item.get("to"), reach.get("role"), reach.get("member")})
 
 
 def waiting(me=None):
@@ -365,7 +362,7 @@ def cmd_read(a):
         if first.get("reach"):
             items += [i for i in waiting(first["reach"]) if i["ref"] != a.ref]
     else:
-        items = waiting(me_here())
+        items = waiting(identity.session())
     if not items:
         print("Nothing waiting for this session.")
     for n, item in enumerate(items):
@@ -374,43 +371,17 @@ def cmd_read(a):
         show(item, a.full or item["kind"] in ("unmatched", "handoff"))
 
 
-def runs_here(folder):
-    target = os.path.realpath(folder)
-    return any(cwd and os.path.realpath(cwd) == target
-               for runtime in ("claude", "codex", "agy")
-               for _, _, cwd in transcripts.live_sessions(runtime))
-
-
 def cmd_running(a):
-    folder = identity.agent_folders().get(a.agent)
-    print("yes" if folder and runs_here(folder) else "no")
+    print("yes" if a.member in roles.sessions() else "no")
 
 
 def cmd_adopt(a):
-    """The receiving end of a handoff: the email, now this machine's to deliver to the agent it was handed to."""
-    item = json.loads(sys.stdin.read())
-    s = config.settings()
-    seat = identity.inbound_seat_for_agent(item["agent_id"], s)
-    if seat:
-        if seat["machine"] != config.machine()["name"]:
-            sys.exit(f"{seat['agent_id']} takes mail on {seat['machine']}.")
-        existing = records.load_inbound(item["ref"])
-        if existing and existing.get("inbound_seat_machine") == seat["machine"]:
-            return
-        records.save_inbound({**item, "agent_id": seat["agent_id"], "folder": seat["folder"],
-                              "inbound_seat_machine": seat["machine"]})
-        return
-    if item.get("inbound_seat_machine"):
-        sys.exit(f"No standing email seat named {item['agent_id']} on this machine.")
-    folder = identity.agent_folders(s).get(item["agent_id"])
-    if not folder:
-        sys.exit(f"No agent named {item['agent_id']} on this machine.")
-    records.save_inbound({**item, "folder": folder})
+    """The receiving end of an email that belongs on this machine, where its agent runs."""
+    records.save_inbound(json.loads(sys.stdin.read()))
 
 
 def running(session_id):
     """(runtime, folder, Herdr session, pane) of a session running on this machine, or None."""
-    from approvals import router
     for runtime in ("claude", "codex", "agy"):
         for pid, sid, cwd in transcripts.live_sessions(runtime):
             if sid == session_id:
@@ -421,7 +392,7 @@ def running(session_id):
 def cmd_repoint(a):
     """Replies to every email session OLD sent, and any it hasn't been told of yet, go to session NEW instead. For a
     launcher that starts an agent again in a fresh session with none of the old one's history, which the delivery code
-    can't recognize as the same agent. A pod member needs none: its replies go to the session in its tab."""
+    can't recognize as the same agent. An agent Pod Base starts needs none: its replies follow its role."""
     new = running(a.new)
     if not new:
         sys.exit(f"Session {a.new} isn't running on this machine, so nothing was changed.")
@@ -431,12 +402,9 @@ def cmd_repoint(a):
 
     def moved(reach):
         ids = [i for i in reach.get("earlier_ids", []) if i not in (a.new, a.old)] + [a.old]
-        updated = {**reach, "runtime": runtime, "session_id": a.new, "cwd": cwd or reach.get("cwd"), "herdr_session": hs,
-                   "herdr_pane": pane, "herdr_workspace": pane.split(":")[0] if pane else None, "herdr_tab": None,
-                   "earlier_ids": ids}
-        if isinstance(reach.get("seat"), dict) and hs is not None:
-            updated["seat"] = {**reach["seat"], "herdr_session": hs}
-        return updated
+        return {**reach, "runtime": runtime, "session_id": a.new, "cwd": cwd or reach.get("cwd"), "herdr_session": hs,
+                "herdr_pane": pane, "herdr_workspace": pane.split(":")[0] if pane else None, "herdr_tab": None,
+                "earlier_ids": ids}
     sent = waiting = 0
     with records.locked():
         for path in config.SENT.glob("*/*.json"):
@@ -453,46 +421,29 @@ def cmd_repoint(a):
 
 
 def cmd_handoff(a):
-    """An email that reached the wrong agent goes to the right one, on the machine where that agent runs (else the home
-    machine), as an email of its own: it reads it, and its answer goes in his thread and brings his next reply back."""
+    """An email that reached the wrong agent goes to the role or agent it's for, as an email of its own: whoever is in
+    that role reads it, and the answer goes in his thread and brings his next reply back. With nobody running it, the
+    email waits here for it."""
     s = config.settings()
     item = inbound_or_die(a.ref)
-    seat = identity.inbound_seat_for_agent(a.agent, s)
-    agent_id = seat["agent_id"] if seat else a.agent
-    folder = seat["folder"] if seat else identity.agent_folders(s).get(agent_id)
-    if not folder:
-        sys.exit(f"No agent named {a.agent}; agents are named in each repository's .agent-identities.json.")
-    moved = {**item, "agent_id": agent_id, "folder": folder, "kind": "handoff", "reach": None, "sent_id": None, "attempts": 0,
-             "next_try": records.iso(), "notified_at": None, "read_at": None, "answered_at": None, "warned": False,
-             "handed_from": item.get("agent_id")}
-    moved.pop("inbound_seat_machine", None)
-    here = config.machine()["name"]
-    if seat:
-        target = seat["machine"]
-        moved["inbound_seat_machine"] = target
-    else:
-        target = here if runs_here(folder) else None
-        for name, route in s["machines"].items():
-            if target or name == here:
-                continue
-            r = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", route,
-                                remote_command("running", agent_id)], capture_output=True, text=True)
-            if r.stdout.strip() == "yes":
-                target = name
-        target = target or s["home_machine"]
-    if target == here:
-        records.save_inbound(moved)
-    else:
-        r = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", s["machines"][target],
-                            remote_command("adopt")], input=json.dumps(moved), capture_output=True, text=True)
-        if r.returncode:
-            sys.exit(f"Couldn't hand it to {target}: {(r.stderr or r.stdout).strip()[-200:]}")
-        records.inbound_path(item["ref"]).unlink(missing_ok=True)
-    print(f"Handed to {agent_id}, on {target}. It reads it as its own email, and its answer goes in his thread.")
+    try:
+        found = None if roles.AGENT.fullmatch(a.to) else roles.role(a.to, s)
+    except roles.Unreadable as e:
+        sys.exit(f"Not handed over yet: {e}.")
+    if not found and not roles.AGENT.fullmatch(a.to):
+        sys.exit(f"No role has the address {a.to}. `pd role` lists them.")
+    to, member = (found["address"], found["member"]) if found else (a.to, a.to)
+    moved = {**item, "to": to, "kind": "handoff", "reach": None, "sent_id": None, "attempts": 0,
+             "next_try": records.iso(), "notified_at": None, "read_at": None, "answered_at": None, "warned": False}
+    here = member in roles.sessions(s)
+    records.save_inbound(moved)
+    machine = None if here or not member else deliver.pass_on(moved, member, s)
+    where = f"on {machine or config.machine()['name']}" if here or machine else "and it waits here until its agent is running"
+    print(f"Handed to {to}, {where}. It arrives as {to}'s own email, and the answer goes in his thread.")
 
 
 def cmd_inbox(a):
-    items = waiting(me_here())
+    items = waiting(identity.session())
     for i in items:
         print(f"{i['ref']}  {i['subject']}")
     if not items:
@@ -501,10 +452,10 @@ def cmd_inbox(a):
 
 def cmd_sent(a):
     me = identity.session()
-    key = "agent_id" if me.get("agent_id") else "agent"
+    key = "role" if me.get("role") else "agent"
 
     def mine(reach):
-        # A session started without an agent name is named after its folder, which can change; its own sends are still its own.
+        # A session started without a role is named after its folder, which can change; its own sends are still its own.
         return reach.get(key) == me[key] or (me["session_id"] and reach.get("session_id") == me["session_id"])
     items = [i for i in records.all_sent() if mine(i.get("reach") or {})]
     for item in sorted(items, key=lambda i: records.parse(i["sent_at"]), reverse=True)[:20]:
@@ -513,10 +464,7 @@ def cmd_sent(a):
 
 
 def cmd_recorded_copy(a):
-    s = config.settings()
-    seat = identity.inbound_seats(s).get(a.mailbox)
-    if seat and seat.get("copy_via") and seat["machine"] == config.machine()["name"]:
-        print("yes" if records.recorded_copy(a.digest, seat, s) else "no")
+    print("yes" if records.recorded_copy(a.digest, a.role, config.settings()) else "no")
 
 
 def cmd_record(a):
@@ -527,7 +475,7 @@ def cmd_record(a):
     if not gmail_id:
         return
     s = config.settings()
-    me = me_here()   # a pod member's reply goes to its tab (approvals' pods.py), whatever session it runs in then
+    me = identity.session()   # its role is in it, so a reply reaches whoever is in that role then
     machine = config.machine()["name"]
     account = Account(a.account, s)
     watched_mailbox = a.account in s["mailboxes"]
@@ -538,8 +486,7 @@ def cmd_record(a):
         headers = account.metadata(record["gmail_id"])["payload"]["headers"]
         if a.account in s["owner_accounts"]:
             record["message_id_digest"] = sender.message_id_digest(headers)
-            if owner := os.environ.get("PD_OWNER_SEAT"):
-                record["owner_seat"] = owner
+            record["owner_seat"] = me["role"]
         record["subject"], record["to"] = sender.value(headers, "subject"), sender.value(headers, "to")
     except GmailError:
         pass
@@ -683,19 +630,19 @@ def main(argv=None):
     q.set_defaults(fn=cmd_read)
     sub.add_parser("inbox", help="what's waiting for this session").set_defaults(fn=cmd_inbox)
     sub.add_parser("sent", help="the last 20 emails this agent sent from this machine").set_defaults(fn=cmd_sent)
-    q = sub.add_parser("handoff", help="give an email that reached you to the agent it's for")
+    q = sub.add_parser("handoff", help="give an email that reached you to the role it's for")
     q.add_argument("ref")
-    q.add_argument("agent", help="the agent's name, as in .agent-identities.json")
+    q.add_argument("to", help="the role's address (`pd role` lists them), or one agent's number")
     q.set_defaults(fn=cmd_handoff)
-    q = sub.add_parser("running", help="whether an agent has a session on this machine (used by handoff)")
-    q.add_argument("agent")
+    q = sub.add_parser("running", help="whether an agent has a session on this machine (used between machines)")
+    q.add_argument("member")
     q.set_defaults(fn=cmd_running)
-    q = sub.add_parser("recorded-copy", help="check a copied message against this seat's outgoing records")
-    q.add_argument("mailbox")
+    q = sub.add_parser("recorded-copy", help="whether a role sent this message from this machine")
+    q.add_argument("role")
     q.add_argument("digest")
     q.set_defaults(fn=cmd_recorded_copy)
-    sub.add_parser("adopt", help="take a handed-off email from standard input (used by handoff)").set_defaults(fn=cmd_adopt)
-    q = sub.add_parser("repoint", help="send replies meant for session OLD to session NEW, which has taken over its work; a pod member needs none, its tab decides")
+    sub.add_parser("adopt", help="take an email from standard input for an agent that runs here (used between machines)").set_defaults(fn=cmd_adopt)
+    q = sub.add_parser("repoint", help="send replies meant for session OLD to session NEW, the same work started again; an agent Pod Base starts needs none")
     q.add_argument("old")
     q.add_argument("new")
     q.set_defaults(fn=cmd_repoint)

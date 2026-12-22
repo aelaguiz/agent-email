@@ -7,9 +7,8 @@ from types import SimpleNamespace
 
 import pytest
 import approvals.config
-from approvals import pods, router, transcripts
 
-from agent_email import cli, config, deliver, listener, records
+from agent_email import cli, config, deliver, listener, records, roles
 
 
 @pytest.fixture
@@ -43,13 +42,6 @@ def two_workspaces(tmp_path, monkeypatch):
     # Internal approvals-settings/config.json must never be mistaken for a company workspace.
     (root_ws / "approvals-settings" / "config.json").write_text(json.dumps({"default_herdr_session": "default"}))
 
-    (psbrain / ".agent-identities.json").write_text(json.dumps({
-        "folders": {"pods/growth/lead": "growth-lead"},
-    }))
-    (agentspace / ".agent-identities.json").write_text(json.dumps({
-        "folders": {"pods/exec/chief-of-staff": "exec-chief", "pods/paid/lead": "paid-lead"},
-    }))
-
     for name in ("chief", "fc", "growth-lead"):
         (root_grants / f"gws-{name}-credentials.json").write_text("{}")
     for name in ("cj-chief", "cj-owner", "paid-lead"):
@@ -67,7 +59,6 @@ def two_workspaces(tmp_path, monkeypatch):
         "machines": {"m5": "me@m5", "studio": "agents@studio"},
         "owner_accounts": {"fc": None},
         "default_account": "fc",
-        "agent_repos": [str(psbrain)],
         "pod_homes_dir": str(pod_homes),
         "folders": [
             {"path": "~", "account": "chief", "to": "owner@example.com"},
@@ -75,7 +66,7 @@ def two_workspaces(tmp_path, monkeypatch):
             {"path": str(psbrain), "account": "chief", "to": "owner@example.com"},
             {"path": str(agentspace), "account": "chief", "to": "owner@example.com"},
         ],
-        "mailboxes": {"chief": {"folder": str(psbrain)}},
+        "mailboxes": {"chief": {"role": "chief-of-staff"}},
     }))
     (root_ws / "machine.json").write_text(json.dumps({"name": "m5", "gws_bin": shutil.which("true") or "/usr/bin/true"}))
 
@@ -92,7 +83,6 @@ def two_workspaces(tmp_path, monkeypatch):
         "default_account": "cj-owner",
         "workspaces": [str(agentspace)],
         "pod_homes_dir": str(pod_homes / "cratejoy"),
-        "agent_repos": [str(agentspace)],
         "folders": [
             {"path": "/", "account": "cj-chief", "to": "owner@cratejoy.com"},
             {"path": "~", "account": "cj-chief", "to": "owner@cratejoy.com"},
@@ -100,19 +90,20 @@ def two_workspaces(tmp_path, monkeypatch):
             {"path": str(pod_homes / "cratejoy"), "account": "cj-chief", "to": "owner@cratejoy.com"},
         ],
         "mailboxes": {
-            "cj-chief": {"address": "chief@cratejoy.com", "folder": str(agentspace), "agent_id": "exec-chief"},
+            "cj-chief": {"address": "chief@cratejoy.com", "role": "chief-of-staff"},
         },
     }))
 
     monkeypatch.delenv("AGENT_EMAIL_HOME", raising=False)
     monkeypatch.delenv("POD_HOMES_DIR", raising=False)
-    for var in ("AGENT_ID", "GIT_AUTHOR_NAME", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "ANTIGRAVITY_CONVERSATION_ID"):
+    for var in ("PD_OWNER_SEAT", "PD_OWNER_MEMBER", "GIT_AUTHOR_NAME", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "ANTIGRAVITY_CONVERSATION_ID"):
         monkeypatch.delenv(var, raising=False)
     for attr in ("ROOT", "HOME", "CONFIG", "SENT", "INBOUND", "INBOX", "LOGS", "LOCK", "DEAD_LOGINS", "APPROVALS_SETTINGS"):
         monkeypatch.setattr(config, attr, getattr(config, attr))
     config.ROOT = root_ws
     config.use(root_ws)
-    monkeypatch.setattr(transcripts, "live_sessions", lambda runtime: [])
+    monkeypatch.setattr(roles, "sessions", lambda s=None: {})
+    monkeypatch.setattr(roles, "role", lambda name, s=None: {"address": name, "name": name, "member": "M-5"})
     return SimpleNamespace(
         tmp=tmp_path,
         root=root_ws,
@@ -250,10 +241,10 @@ def test_choose_detects_company_workspace_from_repo_and_pod_homes(two_workspaces
 
 def test_choose_handles_repo_root_implicit_3level_pod_homes_pod_toml_and_domain(two_workspaces):
     w = two_workspaces
-    # Strip workspaces & pod_homes_dir & folders & mailboxes & agent_repos to test each signal independently.
+    # Strip workspaces & pod_homes_dir & folders & mailboxes to test each signal independently.
     base = json.loads((w.cj / "config.json").read_text())
     minimal = {k: v for k, v in base.items()
-               if k not in ("workspaces", "repo_root", "pod_homes_dir", "agent_repos", "folders", "mailboxes")}
+               if k not in ("workspaces", "repo_root", "pod_homes_dir", "folders", "mailboxes")}
 
     # 1. Implicit 3-level pod-homes/<company>/<pod>/<member> works even without pod_homes_dir in cratejoy's config.
     (w.cj / "config.json").write_text(json.dumps(minimal))
@@ -347,14 +338,14 @@ def test_ssh_running_adopt_handoff_and_accounts_forward_portable_agent_email_hom
 
     # Root workspace keeps remote commands clean without AGENT_EMAIL_HOME prefix.
     config.use(w.root)
-    assert cli.remote_command("running", "growth-lead") == "$HOME/.local/bin/agent-email running growth-lead"
+    assert cli.remote_command("running", "M-5") == "$HOME/.local/bin/agent-email running M-5"
     assert cli.remote_command("adopt") == "$HOME/.local/bin/agent-email adopt"
     assert cli.remote_command("accounts", "--json") == "$HOME/.local/bin/agent-email accounts --json"
 
     # Non-root workspace forwards portable "$HOME/.agent-email/cratejoy" (never hardcoding local username/paths).
     config.use(w.cj)
     for args, expected in (
-        (("running", "paid-lead"), 'AGENT_EMAIL_HOME="$HOME/.agent-email/cratejoy" $HOME/.local/bin/agent-email running paid-lead'),
+        (("running", "M-5"), 'AGENT_EMAIL_HOME="$HOME/.agent-email/cratejoy" $HOME/.local/bin/agent-email running M-5'),
         (("adopt",), 'AGENT_EMAIL_HOME="$HOME/.agent-email/cratejoy" $HOME/.local/bin/agent-email adopt'),
         (("accounts", "--json"), 'AGENT_EMAIL_HOME="$HOME/.agent-email/cratejoy" $HOME/.local/bin/agent-email accounts --json'),
     ):
@@ -367,7 +358,7 @@ def test_ssh_running_adopt_handoff_and_accounts_forward_portable_agent_email_hom
     records.save_inbound({
         "ref": "EM-cj9", "gmail_id": "cj9", "thread_id": "t9", "kind": "new",
         "account": "cj-chief", "mailbox": "chief@cratejoy.com", "subject": "Budget",
-        "reply_to": "owner@cratejoy.com", "agent_id": "exec-chief", "folder": str(w.agentspace),
+        "reply_to": "owner@cratejoy.com", "to": "chief-of-staff",
         "sent_id": None, "reach": {"session_id": "s1"}, "received_at": records.iso(),
         "attempts": 0, "next_try": records.iso(), "notified_at": records.iso(),
         "read_at": records.iso(), "answered_at": None, "warned": False,
@@ -380,26 +371,25 @@ def test_ssh_running_adopt_handoff_and_accounts_forward_portable_agent_email_hom
         return SimpleNamespace(returncode=0, stdout="yes\n" if "running" in remote else "", stderr="")
 
     monkeypatch.setattr(cli.subprocess, "run", fake_ssh)
-    cli.cmd_handoff(SimpleNamespace(ref="EM-cj9", agent="paid-lead"))
+    cli.cmd_handoff(SimpleNamespace(ref="EM-cj9", to="paid-lead"))
     assert len(ssh_calls) == 2
-    assert ssh_calls[0][0][-1] == 'AGENT_EMAIL_HOME="$HOME/.agent-email/cratejoy" $HOME/.local/bin/agent-email running paid-lead'
+    assert ssh_calls[0][0][-1] == 'AGENT_EMAIL_HOME="$HOME/.agent-email/cratejoy" $HOME/.local/bin/agent-email running M-5'
     assert ssh_calls[1][0][-1] == 'AGENT_EMAIL_HOME="$HOME/.agent-email/cratejoy" $HOME/.local/bin/agent-email adopt'
     assert records.load_inbound("EM-cj9") is None
 
     # Remote `running` and `adopt` with AGENT_EMAIL_HOME=cratejoy operate strictly on cratejoy's workspace.
     monkeypatch.setenv("AGENT_EMAIL_HOME", str(w.cj))
-    monkeypatch.setattr(transcripts, "live_sessions",
-                        lambda runtime: [(99, "s-paid", str(w.agentspace / "pods/paid/lead"))] if runtime == "claude" else [])
+    monkeypatch.setattr(roles, "sessions", lambda s=None: {"M-5": [("claude", "s-paid", 99, "/x")]})
     capsys.readouterr()
-    cli.main(["running", "paid-lead"])
+    cli.main(["running", "M-5"])
     assert capsys.readouterr().out.strip() == "yes"
-    cli.main(["running", "growth-lead"])
+    cli.main(["running", "M-6"])
     assert capsys.readouterr().out.strip() == "no"
 
     monkeypatch.setattr(cli.sys, "stdin", io.StringIO(ssh_calls[1][1]))
     cli.main(["adopt"])
     adopted = json.loads((w.cj / "inbound" / "EM-cj9.json").read_text())
-    assert adopted["agent_id"] == "paid-lead" and adopted["folder"].endswith("pods/paid/lead")
+    assert adopted["to"] == "paid-lead"
     assert not (w.root / "inbound" / "EM-cj9.json").exists()
 
     # Fleet accounts check under cratejoy also forwards AGENT_EMAIL_HOME over SSH.
@@ -410,40 +400,6 @@ def test_ssh_running_adopt_handoff_and_accounts_forward_portable_agent_email_hom
     cli.main(["accounts", "--fleet"])
     assert len(fleet_cmds) == 1
     assert fleet_cmds[0][-1] == 'AGENT_EMAIL_HOME="$HOME/.agent-email/cratejoy" $HOME/.local/bin/agent-email accounts --json'
-
-
-def test_approvals_m3a_pin_imports_and_supports_multi_company_pod_homes(tmp_path, monkeypatch):
-    """Verify bumped approvals 7b6b30b imports cleanly and exposes M3a multi-company pod-homes resolution."""
-    assert callable(pods._known_companies)
-    assert callable(pods._repo_company_slug)
-    assert callable(approvals.config._required_tokens)
-    assert hasattr(router, "deliver")
-
-    ap_root = tmp_path / ".approvals"
-    ap_cj = ap_root / "cratejoy"
-    ap_cj.mkdir(parents=True)
-    (ap_root / "config.json").write_text(json.dumps({"bot_token_file": "/dev/null"}))
-    (ap_cj / "config.json").write_text(json.dumps({"bot_token_file": "/dev/null", "id_prefix": "CJ"}))
-    monkeypatch.setattr(approvals.config, "ROOT", ap_root)
-    assert "cratejoy" in pods._known_companies()
-
-    # 3-level ~/pod-homes/cratejoy/<pod>/<member> resolves to the repo whose pod.toml has company_slug = "cratejoy".
-    repo = tmp_path / "workspace" / "agentspace"
-    seat = tmp_path / "pod-homes" / "cratejoy" / "paid" / "lead"
-    (repo / "pods" / "paid").mkdir(parents=True)
-    seat.mkdir(parents=True)
-    pod_bin = repo / "pod"
-    pod_bin.write_text("#!/bin/sh\nexit 0\n")
-    pod_bin.chmod(0o755)
-    (repo / "pod.toml").write_text('company_slug = "cratejoy"\n')
-    monkeypatch.delenv("POD_COMMAND", raising=False)
-    monkeypatch.delenv("POD_HOMES_DIR", raising=False)
-
-    found = pods.command(str(seat))
-    assert found is not None
-    assert Path(found[0]).resolve() == pod_bin.resolve()
-    assert found[1] == "paid"
-    assert Path(found[2]).resolve() == seat.resolve()
 
 
 def test_seat_outside_its_folders_uses_the_workspace_of_its_pod_base_site(two_workspaces, monkeypatch):

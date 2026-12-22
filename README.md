@@ -1,6 +1,6 @@
 # agent-email
 
-Talk to your AI coding agents by email. Reply to any email an agent sent you and the session that sent it is told to read your reply, on whichever machine it runs, whether that session is open or closed. A pod member is told in its tab, in whatever session runs there now, and is never started anywhere else: with nothing running in its tab your reply waits for it. Email an agent's address and that agent picks it up. The agent answers in the same Gmail thread, to everyone your email went to, so you can hold a conversation from your phone.
+Talk to your AI coding agents by email. Reply to any email an agent sent you and it is told to read your reply, on whichever machine it runs. Mail belongs to a role: an email to a role, or a reply to one a role sent, reaches whoever is in that role when it arrives, and waits while nobody is. A session you started yourself gets the reply to its own email, whether it is open or closed. The agent answers in the same Gmail thread, to everyone your email went to, so you can hold a conversation from your phone.
 
 ```
 agent ── gws-chief gmail +send ──▶ the one Google command ──▶ Gmail ──▶ you
@@ -18,7 +18,7 @@ agent session ◀── "[Email] Sam replied to ... Read it: agent-email read EM
 - **Only a short notice goes in the agent's input box.** The agent reads your email itself, so long emails and attachments just work, and the system knows the agent actually opened it.
 - **It knows it's you.** Sessions run with full permissions, so an email counts only if Google's own records show it came straight from one of your addresses. See [How we know it's you](docs/design.md#how-we-know-its-you).
 - **A reply is never lost in silence.** If an agent doesn't read or answer within 15 minutes, or a machine is off, you get one note in the thread.
-- **Each agent can have its own name and address.** A shared mailbox shows each agent's name on the sender line, and an agent with its own account uses it.
+- **Each role can have its own address.** A shared mailbox shows each agent's name on the sender line, and a role with its own mailbox sends from it.
 - **Works across machines with no server.** Each machine runs a small listener, and Gmail is the only thing they share.
 - **One login method.** Every Google account logs in from a saved file, never the keychain, so it works over ssh and from scheduled jobs.
 
@@ -28,7 +28,8 @@ It's built on [agent-approvals](https://github.com/aelaguiz/agent-approvals), wh
 
 - macOS or Linux, [uv](https://docs.astral.sh/uv/), and Python 3.9 or newer as `python3`.
 - The [Google Workspace CLI](https://github.com/googleworkspace/cli) (`gws`).
-- [Herdr](https://herdr.dev), with agents running in its panes, to reach a running session. AI Manager's `aim` command, to resume a closed one or start a new one.
+- [Herdr](https://herdr.dev), with agents running in its panes, to reach a running session. AI Manager's `aim` command, to resume a closed one.
+- Pod Base's `pd` command, which says who is in each role.
 - An OAuth grant file for each Google account (see [A new login](#a-new-login)), with the Gmail modify scope.
 
 ## Install
@@ -48,18 +49,17 @@ make verify_install
 | `owner` | Your name, as agents see it. |
 | `owner_addresses` | Every address you write from, aliases included. Only these count as you. The first is where system notes about held-back mail go. |
 | `grants_dir` | The folder holding `gws-<account>-credentials.json` files. |
-| `home_machine` | The machine that takes new emails and replies with no known sender when their agent isn't running anywhere, and starts a session for it. Where the agent is running, that machine takes them. |
+| `home_machine` | The machine that takes new emails and replies with no known sender while their role's agent isn't running anywhere, and holds them until it is. Where the agent is running, that machine takes them. |
 | `elsewhere_wait_seconds` | How long the home machine leaves such an email for the machine the agent is running on before it takes it. 90 by default: three passes of every listener. |
 | `start_time` | Mail from before this is ignored, so old replies don't wake anyone. Set it when you install. |
-| `machines` | Each machine's name and ssh route, for `accounts --fleet`. |
+| `machines` | Each machine's name and ssh route, for passing an email to the machine its agent runs on and for `accounts --fleet`. |
 | `agent_domain` | The domain of agent mailboxes: account `chief` is `chief@<agent_domain>`. |
 | `owner_accounts` | Your own accounts, by grant name. Agents never get these as a mailbox. A value is an agent address on that account, such as your plus address, for mail going only to you. |
 | `owner_default_from` | Optional Gmail default From aliases by grant name, shown when an agent must pass `--from` explicitly. |
 | `default_account` | The owner account bare `gws` uses outside pod document work and for pod document retries. Outside pod document work, `GWS_PROFILE` picks another of `owner_accounts`. |
-| `start_command` | What starts a new session. |
-| `agent_repos` | Repositories whose `.agent-identities.json` maps folders to agent names. |
+| `pod_dashboard_url` | The company's Pod Base site. An agent is this company's when its session was started for this site. |
 | `folders` | For a working folder: which account sends and where email to you goes. The longest match wins. |
-| `mailboxes` | The only accounts with Gmail besides yours: shared mailboxes and plus addresses, who handles new mail there, and in which folder. An entry with `address` and `agent_id` gives one agent a mailbox of its own. Every other agent's Google login is a login only: it sends from its folder's mailbox under its own name, mail to `<agent>@<agent_domain>` must be routed by Google into a mailbox here, and `gws-<account> gmail` refuses. |
+| `mailboxes` | The only accounts with Gmail besides yours: shared mailboxes, roles' own and plus addresses. `role` is the address of the role whose mail it is. A role with a mailbox here sends from it. Every other role's Google login is a login only: it sends from its folder's mailbox under its own name, mail to `<role>@<agent_domain>` must be routed by Google into a mailbox here, and `gws-<account> gmail` refuses. |
 
 ## Use
 
@@ -75,20 +75,20 @@ agent-email done EM-1a14d0ee                      # it needs no answer
 agent-email inbox                                 # what's waiting
 agent-email accounts --fleet                      # every account, its address, and whether it works on each machine
 agent-email doctor                                # this machine's setup
-agent-email repoint <old session> <new session>   # hands a fresh session the old one's replies; a pod member needs none, its tab decides
+agent-email handoff EM-1a14d0ee area-cfo          # an email that is another role's
+agent-email repoint <old session> <new session>   # hands a fresh session the old one's replies; an agent Pod Base starts needs none
 ```
 
 `send` and `reply` require `--for asked`, `--for read` (a deck to read), or `--for problem`. Run the command without `--for` to see the choices; it sends nothing.
 
 Use a ref from `agent-email sent` to add a correction that changes the owner's decision in the same thread for the original To and Cc recipients, with the sender's address removed.
 
-To give an agent an instruction, email its address. An agent with its own account has one. Any other agent can be reached through a shared mailbox with a plus address: `chief+cfo-specialist@example.com` goes to the agent named `cfo-specialist`.
+To give a role's agent an instruction, email its address. A role with a mailbox of its own has one. Any other can be reached through a shared mailbox with a plus address: `chief+cfo@example.com` goes to whoever is in the role `cfo`.
 
-A mailbox can use [a standing seat](docs/design.md#standing-seats) for new mail, unmatched replies and handoffs. The configured machine queues that mail until the agent's session is running in its dedicated folder.
 
 ## Pod documents
 
-In a pod, use `gws sheets`, `gws slides`, `gws docs` and `gws drive` for document work. Run `gws --pod-documents` to check the seat and its assigned account locally. A missing assignment or seat grant stops the command. If Google returns 401, 403 or 404, or a Drive file search returns an empty file list, `gws` tries once with the workspace's default owner grant if available. A successful retry names the owner account on stderr. Gmail, named commands such as `gws-chief`, and personal sessions keep their existing account selection.
+In a Pod Base session, use `gws sheets`, `gws slides`, `gws docs` and `gws drive` for document work. The login is the role's: `gws-documents.json` names an account for each role that has one, and a default for everyone else. `gws --pod-documents` shows the role and its account. If Google returns 401, 403 or 404, or a Drive file search returns an empty file list, `gws` tries once with the workspace's default owner grant if available. A successful retry names the owner account on stderr. Gmail, named commands such as `gws-chief`, and personal sessions keep their existing account selection.
 
 ## A new login
 

@@ -1,11 +1,10 @@
-"""Which agent this is, which mailbox it sends from, and which folder an agent works in."""
-import json
+"""Which agent this is, which mailbox it sends from, and which role an address belongs to."""
 import os
 import shlex
 import subprocess
 from pathlib import Path
 
-from . import config
+from . import config, roles
 
 IDENTITY_ENV = (
     "APPROVALS_FROM", "AGENT_ID",
@@ -67,7 +66,8 @@ def session():
         runtime, sid = None, None
     out = {
         "agent": env.get("GIT_AUTHOR_NAME") or env.get("AGENT_ID") or Path.cwd().name,
-        "agent_id": env.get("AGENT_ID"),
+        "role": env.get("PD_OWNER_SEAT"),          # the address of the role Pod Base started it in, and its own number
+        "member": env.get("PD_OWNER_MEMBER"),
         "runtime": runtime,
         "session_id": sid,
         "cwd": os.getcwd(),
@@ -112,17 +112,14 @@ def has_mailbox(account, s):
     return account in s["mailboxes"] or account in s["owner_accounts"]
 
 
-def mailbox_for(agent_id, cwd, s=None):
-    """(account, address, where his email goes). An agent sends from a configured mailbox that is its own (the account
-    named for it, or one that names it), and otherwise from its folder's shared mailbox under its own name."""
+def mailbox_for(role, cwd, s=None):
+    """(account, address, where his email goes). An agent sends from its role's own mailbox when the role has one, and
+    otherwise from its folder's shared mailbox under its own name."""
     s = s or config.settings()
     rule = folder_rule(cwd, s)
-    if agent_id and agent_id not in s["owner_accounts"]:
-        named = [a for a, box in s["mailboxes"].items() if box.get("agent_id") == agent_id and a not in s["owner_accounts"]]
-        for account in ([agent_id] if agent_id in s["mailboxes"] else []) + named:
-            if config.grant_path(account, s).exists():
-                return account, address_of(account, s), rule["to"]
-    return rule["account"], address_of(rule["account"], s), rule["to"]
+    account = next((a for a, box in s["mailboxes"].items() if role and box["role"] == role
+                    and a not in s["owner_accounts"] and config.grant_path(a, s).exists()), rule["account"])
+    return account, address_of(account, s), rule["to"]
 
 
 def address_of(account, s):
@@ -130,93 +127,28 @@ def address_of(account, s):
     return box.get("address") or f"{account}@{s['agent_domain']}"
 
 
-def agent_folders(s=None):
-    """Agent id to folder, from each repository's .agent-identities.json."""
-    s = s or config.settings()
-    out = {}
-    for repo in s["agent_repos"]:
-        repo = Path(os.path.expanduser(repo))
-        path = repo / ".agent-identities.json"
-        if path.exists():
-            for rel, agent in json.loads(path.read_text()).get("folders", {}).items():
-                out[agent] = str(repo / rel)
-    return out
-
-
-def known_folders(s=None):
-    """Every folder that belongs to an agent, real path to agent id: each repository's agents, and each configured
-    mailbox's folder."""
-    s = s or config.settings()
-    out = {os.path.realpath(f): agent for agent, f in agent_folders(s).items()}
-    for account, box in s["mailboxes"].items():
-        out.setdefault(os.path.realpath(os.path.expanduser(box["folder"])), box.get("agent_id") or account)
-    return out
-
-
 def mailboxes(s=None):
-    """Every mailbox the system watches: the configured ones. Agents' own addresses have none."""
+    """Every mailbox the system watches, each with the role its mail is for. Roles' own addresses have none."""
     s = s or config.settings()
-    return [{"account": account, "address": box.get("address") or address_of(account, s),
-             "own_mailbox": bool(box.get("own_mailbox")), "folder": os.path.expanduser(box["folder"]),
-             "agent_id": box.get("agent_id") or account}
+    return [{"account": account, "address": address_of(account, s), "own_mailbox": bool(box.get("own_mailbox")),
+             "role": box["role"], "copy_via": (box.get("copy_via") or "").lower()}
             for account, box in s["mailboxes"].items()]
 
 
-def inbound_seats(s):
-    """Standing destinations for new mail, separate from the mailbox's sending identity."""
-    seats = {}
-    for account, box in s["mailboxes"].items():
-        if not (seat := box.get("inbound_seat")):
-            continue
-        folder = os.path.expanduser(seat["folder"])
-        real = os.path.realpath(folder)
-        if not os.path.isabs(folder) or real in (os.path.sep, os.path.realpath(Path.home())):
-            raise config.ConfigError(f"{account}: inbound_seat needs a dedicated absolute folder")
-        shared = folder_rule(os.path.expanduser(box["folder"]), s)["account"]
-        seats[account] = {**seat, "folder": real, "shared_account": shared}
-    return seats
-
-
-def inbound_seat_for_agent(agent_id, s):
-    return next((seat for seat in inbound_seats(s).values()
-                 if agent_id in (seat["agent_id"], *seat.get("aliases", []))), None)
-
-
-def inbound_seat_for_address(address, box, seats, s):
+def role_for_address(address, s):
+    """The role an address names: a mailbox's own address, <role>@<agent_domain>, which Google routes into a shared
+    mailbox, or a plus address on one, chief+<role>@. None when it names none."""
     address = (address or "").strip().lower()
     local, _, domain = address.partition("@")
     base, _, tag = local.partition("+")
-    for account, seat in seats.items():
-        if box["account"] not in (account, seat["shared_account"]):
-            continue
-        names = (seat["agent_id"].lower(), *(name.lower() for name in seat.get("aliases", [])))
-        if address == address_of(account, s).lower():
-            return seat
-        if domain == s["agent_domain"].lower() and local in names:
-            return seat
-        if tag in names and f"{base}@{domain}" == box["address"].lower():
-            return seat
-    return None
-
-
-def agent_for_address(address, s=None):
-    """(agent id, folder) when an address is an agent's own, <agent id>@<agent_domain>, rather than a configured
-    mailbox's. Google routes mail for those addresses into a shared mailbox, and this says whose it is."""
-    s = s or config.settings()
-    address = (address or "").strip().lower()
-    local, _, domain = address.partition("@")
-    if domain != s["agent_domain"].lower() or any(address_of(a, s).lower() == address for a in s["mailboxes"]):
+    boxes = {box["address"].lower(): box["role"] for box in mailboxes(s)}
+    if tag and f"{base}@{domain}" in boxes:
+        name = tag
+    elif address in boxes:
+        return boxes[address]
+    elif domain == s["agent_domain"].lower():
+        name = local
+    else:
         return None
-    folder = agent_folders(s).get(local)
-    return (local, folder) if folder else None
-
-
-def agent_from_address(address, mailbox, s=None):
-    """Who a new email to this address is for. chief+cfo-specialist@... names an agent with no mailbox of its own."""
-    s = s or config.settings()
-    local = address.split("@", 1)[0]
-    if "+" not in local or mailbox["own_mailbox"]:
-        return mailbox["agent_id"], mailbox["folder"]
-    tag = local.split("+", 1)[1]
-    folders = agent_folders(s)
-    return tag, folders.get(tag, mailbox["folder"])
+    found = name and roles.role(name, s)
+    return found["address"] if found else None

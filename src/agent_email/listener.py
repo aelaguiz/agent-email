@@ -2,8 +2,8 @@
 session to read it.
 
 Each machine runs one of these and Gmail is all they share. A reply belongs to the machine named by the label on the
-email it answers, so every listener reaches the same answer and only one acts. New mail belongs to the machine where its
-agent is running. Whatever this machine owns goes on disk before anything else happens, so a restart picks up where it
+email it answers, so every listener reaches the same answer and only one acts. New mail belongs to a role, and to the
+machine where whoever is in that role now is running. Whatever this machine owns goes on disk before anything else happens, so a restart picks up where it
 stopped.
 """
 import json
@@ -17,9 +17,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from email.utils import getaddresses
 
-from approvals import transcripts
-
-from . import config, deliver, identity, records, sender
+from . import config, deliver, identity, records, roles, sender
 from .google import Account, GmailError
 
 log = logging.getLogger("agent-email")
@@ -103,8 +101,7 @@ class Listener:
         self.home = self.s["home_machine"] == self.me
         self.accounts = {}
         self.boxes = identity.mailboxes(self.s)
-        self.inbound_seats = identity.inbound_seats(self.s)
-        self.running, self.running_accounts = set(), set()   # agents with a session here, and the mailboxes they use
+        self.running = set()         # the agents with a session here
         self.settled = set()         # emails this process has nothing more to do with
         self.queue = queue.Queue()
         self.queued = set()
@@ -116,29 +113,13 @@ class Listener:
             self.accounts[name] = Account(name, self.s)
         return self.accounts[name]
 
-    def agents_running_here(self):
-        """Agent folders with a session running on this machine, and every mailbox mail for those agents comes
-        into: the agent's own, and the shared one for its folder, which takes plus addresses."""
-        known = identity.known_folders(self.s)
-        folders = {os.path.realpath(cwd) for runtime in deliver.RUNTIMES
-                   for _, _, cwd in transcripts.live_sessions(runtime)
-                   if cwd and os.path.realpath(cwd) in known}
-        accounts = set()
-        for f in folders:
-            try:
-                accounts |= {identity.mailbox_for(known[f], f, self.s)[0], identity.folder_rule(f, self.s)["account"]}
-            except config.ConfigError:
-                pass
-        return folders, accounts
-
     def watched(self):
-        if self.home:
+        """Every mailbox, on the home machine and wherever an agent runs, since mail for any role can come into the
+        shared ones. Otherwise only the ones this machine sent from."""
+        if self.home or self.running:
             return self.boxes
-        mine = {r["account"] for r in records.all_sent()} | self.running_accounts
-        for account, seat in self.inbound_seats.items():
-            if seat["machine"] == self.me:
-                mine.update((account, seat["shared_account"]))
-        return [b for b in self.boxes if b["account"] in mine or os.path.realpath(b["folder"]) in self.running]
+        mine = {r["account"] for r in records.all_sent()}
+        return [b for b in self.boxes if b["account"] in mine]
 
     # ----- finding mail -----
 
@@ -148,16 +129,15 @@ class Listener:
         try:
             settings = config.settings()
             boxes = identity.mailboxes(settings)
-            seats = identity.inbound_seats(settings)
-        except (config.ConfigError, ValueError):
+        except (config.ConfigError, KeyError, ValueError):
             log.exception("config.json unreadable; keeping the settings already loaded")
         else:
-            self.s, self.boxes, self.inbound_seats = settings, boxes, seats
-        self.running, self.running_accounts = self.agents_running_here()
+            self.s, self.boxes = settings, boxes
+        self.running = set(roles.sessions(self.s))
         for box in self.watched():
             try:
                 self.sweep_mailbox(box)
-            except GmailError as e:
+            except (GmailError, roles.Unreadable) as e:
                 log.warning("%s: %s", box["address"], e)
             except Exception:       # one mailbox's trouble must never hold up the rest, or delivery after them
                 log.exception("%s: couldn't check it", box["address"])
@@ -187,90 +167,70 @@ class Listener:
             return
         refs = message_ids(headers)
         if not refs:
-            self.for_agent(box, account, msg, "new", after_minutes=0)
+            self.for_role(box, account, msg, "new", after_minutes=0)
             return
         owner, parent = find_owner(account, headers)
         if owner == self.me:
             self.take(box, msg, "reply", parent=parent)
         elif owner is None:
-            self.for_agent(box, account, msg, "unmatched", after_minutes=self.s["unlabeled_wait_minutes"])
+            self.for_role(box, account, msg, "unmatched", after_minutes=self.s["unlabeled_wait_minutes"])
         elif self.home:
             self.check_waiting(box, account, msg, owner)
         else:
             self.settled.add(gmail_id)
 
-    def recorded_copy(self, box, headers, recipient_seat, age):
-        """An alias can receive both genuine blind copies and copies of the seat's own sends."""
+    def recorded_copy(self, box, headers, role, age):
+        """An alias can receive both genuine blind copies and copies of the role's own sends."""
         via = (sender.value(headers, "x-gm-original-to") or "").strip().lower()
         digest = sender.message_id_digest(headers)
-        if not digest:
+        role = next((b["role"] for b in self.boxes if b["copy_via"] and (b["role"] == role or b["copy_via"] == via)), None)
+        if not digest or not role:
             return False
-        for name, seat in self.inbound_seats.items():
-            alias = seat.get("copy_via", "").lower()
-            if not alias or (seat != recipient_seat and (box["account"] != seat["shared_account"] or via != alias)):
+        # The detached send recorder may still be saving this Message-ID.
+        if age < 1:
+            return None
+        if records.recorded_copy(digest, role, self.s):
+            return True
+        from .cli import remote_command
+        for name, route in self.s["machines"].items():
+            if name == self.me:
                 continue
-            # The detached send recorder may still be saving this Message-ID.
-            if age < 1:
-                return None
-            if seat["machine"] == self.me:
-                return records.recorded_copy(digest, seat, self.s)
-            from .cli import remote_command
             try:
-                result = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5",
-                                         self.s["machines"][seat["machine"]],
-                                         remote_command("recorded-copy", name, digest)],
-                                        capture_output=True, text=True, timeout=10)
-                return result.returncode == 0 and result.stdout.strip() == "yes"
+                result = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", route,
+                                         remote_command("recorded-copy", role, digest)], capture_output=True, text=True, timeout=10)
+                if result.stdout.strip() == "yes":
+                    return True
             except (OSError, subprocess.TimeoutExpired):
-                log.warning("Could not verify outgoing copy on %s", seat["machine"])
+                log.warning("Could not verify outgoing copy on %s", name)
         return False
 
-    def for_agent(self, box, account, msg, kind, after_minutes):
-        """New mail, and a reply to an email no session sent, go to the agent it's addressed to, on the machine where that
-        agent is running. Where it runs nowhere, the home machine gives the others time to take it, then starts a session."""
+    def for_role(self, box, account, msg, kind, after_minutes):
+        """New mail, and a reply to an email no session sent, go to the role it's addressed to, on the machine where
+        whoever is in that role now is running. With nobody running it, the home machine gives the others time to take
+        it and then keeps it, and delivery waits for the role's agent wherever it turns up."""
         age = age_minutes(msg)
         if age < after_minutes:
             return
-        recipient = self.addressee(box, msg, include_inbound_seat=True)
-        _, folder, seat = recipient
-        copy = self.recorded_copy(box, msg["payload"]["headers"], seat, age)
-        if copy is None:
+        to = self.addressee(box, msg)
+        runs_here = roles.holder(to, self.s) in self.running
+        if not runs_here and not (self.home and age >= after_minutes + self.s["elsewhere_wait_seconds"] / 60):
             return
+        copy = self.recorded_copy(box, msg["payload"]["headers"], to, age)
         if copy:
             self.settled.add(msg["id"])
-            return
-        if seat:
-            if seat["machine"] == self.me:
-                self.take(box, msg, kind, parent=None, recipient=recipient)
-            elif self.home:
-                self.check_waiting(box, account, msg, seat["machine"])
-            else:
-                self.settled.add(msg["id"])
-        elif os.path.realpath(folder) in self.running:
-            self.take(box, msg, kind, parent=None, recipient=recipient)
-        elif not self.home:
-            self.settled.add(msg["id"])
-        elif age >= after_minutes + self.s["elsewhere_wait_seconds"] / 60:
-            self.take(box, msg, kind, parent=None, recipient=recipient)
+        elif copy is False:
+            self.take(box, msg, kind, to=to)
 
-    def addressee(self, box, msg, *, include_inbound_seat=False):
-        """(agent id, folder, optional standing seat) from the original recipients, then the delivery address."""
+    def addressee(self, box, msg):
+        """The role an email is for, from its original recipients, then the address it was delivered to, then the
+        mailbox it came into."""
         headers = msg["payload"]["headers"]
-        seats = self.inbound_seats if include_inbound_seat else {}
         sent_to = [a for _, a in getaddresses([sender.value(headers, name) or "" for name in ("x-gm-original-to", "to")])]
-        for address in sent_to:
-            seat = identity.inbound_seat_for_address(address, box, seats, self.s)
-            if seat:
-                return seat["agent_id"], seat["folder"], seat
-            found = identity.agent_for_address(address, self.s)
-            if found:
-                return *found, None
-        delivered_to = sender.value(headers, "delivered-to") or box["address"]
-        seat = identity.inbound_seat_for_address(delivered_to, box, seats, self.s)
-        agent_id, folder = identity.agent_from_address(delivered_to, box, self.s)
-        if seat is None and agent_id == box["agent_id"]:
-            seat = seats.get(box["account"])
-        return (seat["agent_id"], seat["folder"], seat) if seat else (agent_id, folder, None)
+        for address in [*sent_to, sender.value(headers, "delivered-to")]:
+            # The shared mailbox's own address says only where it arrived; a later one may name the role.
+            if address and address.lower() != box["address"].lower() and (to := identity.role_for_address(address, self.s)):
+                return to
+        return box["role"]
 
     def hold(self, box, account, msg, verdict):
         """An email claiming to be the owner that failed the check. He hears once, at his real address, so a real email
@@ -303,25 +263,22 @@ class Listener:
             log.exception("couldn't send the waiting note")
         self.settled.add(msg["id"])
 
-    def take(self, box, msg, kind, parent, recipient=None):
+    def take(self, box, msg, kind, parent=None, to=None):
         headers = msg["payload"]["headers"]
         ref = records.ref_for(msg["id"])
-        agent_id, folder, seat = recipient or self.addressee(box, msg)
         sent = records.load_sent(box["account"], parent) if parent else None
+        if kind == "reply" and not sent:
+            kind, to = "unmatched", self.addressee(box, msg)
         item = {
             "ref": ref, "gmail_id": msg["id"], "thread_id": msg["threadId"], "kind": kind,
             "account": box["account"], "mailbox": box["address"], "subject": sender.value(headers, "subject"),
-            "reply_to": sender.from_address(headers), "agent_id": agent_id, "folder": folder,
+            "reply_to": sender.from_address(headers), "to": to,
             "sent_id": parent, "reach": (sent or {}).get("reach"), "received_at": records.iso(),
             "attempts": 0, "next_try": records.iso(), "notified_at": None, "read_at": None, "answered_at": None,
             "warned": False,
         }
-        if seat:
-            item["inbound_seat_machine"] = seat["machine"]
-        if kind == "reply" and not sent:
-            item["kind"] = "unmatched"
         records.save_inbound(item)
-        log.info("%s: %s for %s", ref, item["kind"], agent_id)
+        log.info("%s: %s for %s", ref, kind, to or self.who(item))
         try:
             self.account(box["account"]).add_label(msg["id"], RECEIVED)
         except GmailError as e:
@@ -398,12 +355,14 @@ class Listener:
         item = records.load_inbound(ref)
         if item["notified_at"]:
             return
-        if not item.get("inbound_seat_machine") and self.already_told(item):
+        if self.already_told(item):
             records.update_inbound(ref, notified_at=records.iso())
             log.info("%s: covered by an earlier notice", ref)
             return
         result = deliver.deliver(item, notice_for(item, self.s))
         log.info("%s: %s (%s)", ref, result.status, result.reason)
+        if result.status == "moved":
+            return
         changes = {}
         merged = None
         if result.reach or result.moves:
@@ -436,7 +395,7 @@ class Listener:
 
     @staticmethod
     def who(item):
-        return (item.get("reach") or {}).get("agent") or item.get("agent_id") or "the agent"
+        return (item.get("reach") or {}).get("agent") or item.get("to") or "the agent"
 
     def note(self, item, text):
         try:

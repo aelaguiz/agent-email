@@ -1,12 +1,12 @@
 import json
-import os
 from datetime import timedelta
 
 import pytest
 
 import samples as s
-from approvals import router, transcripts
-from agent_email import config, deliver, identity, listener, records
+from conftest import PEOPLE
+from approvals import router
+from agent_email import config, deliver, identity, listener, records, roles
 
 
 class FakeAccount:
@@ -46,7 +46,7 @@ def reply(*refs, base=None):
 
 @pytest.fixture
 def box():
-    return {"account": "chief", "address": "chief@example.com", "own_mailbox": False, "folder": "/brain", "agent_id": "chief"}
+    return {"account": "chief", "address": "chief@example.com", "own_mailbox": False, "role": "chief-of-staff", "copy_via": ""}
 
 
 def make(home, machine="m5"):
@@ -137,7 +137,7 @@ def test_a_reply_with_no_label_waits_then_goes_to_the_mailboxs_agent(home, box):
     age(l, "r1", 5)
     l.sweep_mailbox(box)
     item = only_item()
-    assert item["kind"] == "unmatched" and item["agent_id"] == "chief" and not item["reach"]
+    assert item["kind"] == "unmatched" and item["to"] == "chief-of-staff" and not item["reach"]
 
 
 def test_a_machine_the_agent_isnt_running_on_leaves_its_new_and_unmatched_mail(home, box):
@@ -148,22 +148,22 @@ def test_a_machine_the_agent_isnt_running_on_leaves_its_new_and_unmatched_mail(h
     assert not list(records.all_inbound())
 
 
-def running(l, *folders):
-    l.running = {os.path.realpath(f) for f in folders}
+def running(l, *members):
+    l.running = set(members)
 
 
 def test_new_mail_goes_straight_to_the_machine_where_its_agent_is_running(home, box):
     l = make(home, machine="studio")
-    running(l, box["folder"])
+    running(l, "M-1")
     l.fake.put("n1", s.DEFAULT_SENDER + s.h(Subject="Do this"), ["INBOX"], age_minutes=0.1)
     l.sweep_mailbox(box)
     item = only_item()
-    assert item["kind"] == "new" and item["agent_id"] == "chief" and ("n1", listener.RECEIVED) in l.fake.added
+    assert item["kind"] == "new" and item["to"] == "chief-of-staff" and ("n1", listener.RECEIVED) in l.fake.added
 
 
 def test_the_home_machine_takes_new_mail_at_once_for_an_agent_running_there(home, box):
     l = make(home)
-    running(l, box["folder"])
+    running(l, "M-1")
     l.fake.put("n1", s.DEFAULT_SENDER + s.h(Subject="Do this"), ["INBOX"], age_minutes=0.1)
     l.sweep_mailbox(box)
     assert only_item()["kind"] == "new"
@@ -192,7 +192,7 @@ def test_with_its_agent_running_nowhere_the_home_machine_takes_new_mail_after_th
 
 def test_a_reply_no_session_sent_goes_to_the_machine_where_the_mailboxs_agent_runs(home, box):
     l = make(home, machine="studio")
-    running(l, box["folder"])
+    running(l, "M-1")
     l.fake.put("r1", reply("old@x"), ["INBOX"], age_minutes=1)
     l.sweep_mailbox(box)
     assert not list(records.all_inbound())
@@ -203,32 +203,54 @@ def test_a_reply_no_session_sent_goes_to_the_machine_where_the_mailboxs_agent_ru
 
 def test_a_plus_address_reaches_its_agent_on_the_machine_it_runs_on(home, box):
     l = make(home, machine="studio")
-    running(l, home / "brain/specialists/cfo")
-    l.fake.put("n1", s.h(Delivered_To="chief+cfo-specialist@example.com") + s.DEFAULT_SENDER[1:] + s.h(Subject="Do this"),
+    running(l, "M-3")
+    l.fake.put("n1", s.h(Delivered_To="chief+cfo@example.com") + s.DEFAULT_SENDER[1:] + s.h(Subject="Do this"),
                ["INBOX"], age_minutes=0.1)
     l.sweep_mailbox(box)
-    assert only_item()["agent_id"] == "cfo-specialist"
+    assert only_item()["to"] == "cfo"
 
 
-def test_a_machine_watches_the_mailboxes_of_the_agents_running_on_it(home, monkeypatch):
-    """Its own mailbox, and the shared one that takes plus addresses for its folder. A session in the user's home
-    directory isn't an agent, even for an agent whose repository this machine lacks."""
-    (home / "grants/gws-ai-lead-credentials.json").write_text("{}")
-    monkeypatch.setattr(transcripts, "live_sessions", lambda runtime: [
-        (1, "a", str(home / "brain/pods/growth/lead")), (2, "b", os.path.expanduser("~")), (3, "c", "/somewhere/else")])
+def test_a_machine_watches_the_mailboxes_while_an_agent_runs_on_it(home):
     l = make(home, machine="studio")
-    l.boxes = identity.mailboxes(l.s)
     assert not l.watched()
-    l.running, l.running_accounts = l.agents_running_here()
-    assert sorted(b["account"] for b in l.watched()) == ["chief"]
+    running(l, "M-2")
+    assert {b["account"] for b in l.watched()} == {"chief", "side"}
+
+
+def test_mail_follows_the_role_to_whoever_is_in_it_when_it_arrives(home, box, monkeypatch):
+    """The same mail, with nothing changed here but who Pod Base says is in the role."""
+    l = make(home, machine="studio")
+    running(l, "M-9")
+    l.fake.put("n1", s.DEFAULT_SENDER + s.h(Subject="Do this"), ["INBOX"], age_minutes=0.1)
+    l.sweep_mailbox(box)
+    assert not list(records.all_inbound())
+    monkeypatch.setitem(PEOPLE, "chief-of-staff", "M-9")
+    l.sweep_mailbox(box)
+    assert only_item()["to"] == "chief-of-staff"
+
+
+def test_with_pod_base_not_answering_the_mail_waits_in_the_mailbox(home, monkeypatch):
+    def down(name, s=None):
+        raise roles.Unreadable("couldn't read who is in it")
+    l = make(home)
+    l.next_login_check = float("inf")
+    l.accounts["side"] = FakeAccount()
+    l.fake.put("n1", s.DEFAULT_SENDER + s.h(Subject="Do this"), ["INBOX"])
+    answering = roles.role
+    monkeypatch.setattr(roles, "role", down)
+    l.sweep()
+    assert not list(records.all_inbound())
+    monkeypatch.setattr(roles, "role", answering)
+    l.sweep()
+    assert only_item()["to"] == "chief-of-staff"
 
 
 def test_new_mail_reaches_the_agent_it_was_addressed_to(home, box):
     l = make(home)
-    l.fake.put("n1", s.h(Delivered_To="chief+cfo-specialist@example.com") + s.DEFAULT_SENDER[1:] + s.h(Subject="Do this"), ["INBOX"])
+    l.fake.put("n1", s.h(Delivered_To="chief+cfo@example.com") + s.DEFAULT_SENDER[1:] + s.h(Subject="Do this"), ["INBOX"])
     l.sweep_mailbox(box)
     item = only_item()
-    assert item["kind"] == "new" and item["agent_id"] == "cfo-specialist" and item["folder"].endswith("specialists/cfo")
+    assert item["kind"] == "new" and item["to"] == "cfo"
 
 
 def test_forged_mail_is_held_and_the_owner_told_once(home, box, monkeypatch):
@@ -252,7 +274,7 @@ def test_a_strangers_mail_is_ignored_silently(home, box, monkeypatch):
 
 def pending(ref="EM-r1", session="s1", **over):
     item = {"ref": ref, "gmail_id": ref[3:], "kind": "reply", "account": "chief", "reach": {"session_id": session, "agent": "Tech lead"},
-            "subject": "Re: Status", "folder": "/brain", "agent_id": "chief", "reply_to": "owner@example.com", "attempts": 0,
+            "subject": "Re: Status", "to": None, "reply_to": "owner@example.com", "attempts": 0,
             "next_try": records.iso(), "notified_at": None, "read_at": None, "answered_at": None, "warned": False, "sent_id": "sent1"}
     records.save_inbound({**item, **over})
     return records.load_inbound(ref)
@@ -331,8 +353,7 @@ def test_one_mailbox_failing_never_holds_up_the_rest_or_delivery(home):
             raise FileNotFoundError("no such grant")
     path = config.ROOT / "config.json"
     cfg = json.loads(path.read_text())
-    cfg["mailboxes"]["money"] = {"address": "ledger@example.com", "agent_id": "cfo-specialist",
-                                 "folder": str(home / "brain/specialists/cfo")}
+    cfg["mailboxes"]["money"] = {"address": "ledger@example.com", "role": "cfo"}
     path.write_text(json.dumps(cfg))
     l = make(home)
     l.next_login_check = float("inf")
@@ -341,7 +362,7 @@ def test_one_mailbox_failing_never_holds_up_the_rest_or_delivery(home):
     l.accounts.update({"chief": Removed(), "money": other, "side": FakeAccount()})
     l.sweep()
     item = only_item()
-    assert item["agent_id"] == "cfo-specialist" and l.queue.get_nowait() == item["ref"]
+    assert item["to"] == "cfo" and l.queue.get_nowait() == item["ref"]
 
 
 def test_a_label_that_failed_is_added_on_the_next_pass(home):
@@ -457,7 +478,7 @@ def test_cmd_record_skips_machine_label_for_unwatched_account_but_preserves_reco
         "ref": "EM-u1", "gmail_id": "in-u1", "thread_id": "t-unwatched", "account": "fc", "answered_at": None,
     })
     monkeypatch.setattr(cli, "Account", FakeAccount)
-    monkeypatch.setattr(cli, "me_here", lambda: {"session_id": "sess-1", "runtime": "claude"})
+    monkeypatch.setattr(cli.identity, "session", lambda: {"session_id": "sess-1", "runtime": "claude", "role": None})
     cli.cmd_record(SimpleNamespace(account="fc", kind="send", result=json.dumps({"id": "out-u1", "threadId": "t-unwatched"})))
 
     saved = records.load_sent("fc", "out-u1")
@@ -494,7 +515,7 @@ def test_cmd_record_and_relabel_handle_watched_ordinary_reply_routing_and_transi
     })
     l.fake.put("out-w1", s.h(**{"Message-ID": "<out-w1>"}), [], rfc="out-w1")
     monkeypatch.setattr(cli, "Account", RecordingWatchedAccount)
-    monkeypatch.setattr(cli, "me_here", lambda: {"session_id": "sess-2", "runtime": "claude"})
+    monkeypatch.setattr(cli.identity, "session", lambda: {"session_id": "sess-2", "runtime": "claude", "role": None})
 
     # 1. Transient failure during cmd_record keeps label_pending=True while preserving record & answered_at.
     cli.cmd_record(SimpleNamespace(account="chief", kind="send", result=json.dumps({"id": "out-w1", "threadId": "t-watched"})))
@@ -571,14 +592,13 @@ def test_only_the_home_machine_checks_logins(home, monkeypatch):
 
 @pytest.mark.parametrize("routed", [s.h(X_Gm_Original_To="growth-lead@example.com", Delivered_To="chief@example.com"),
                                     s.h(Delivered_To="chief@example.com")])
-def test_mail_routed_from_an_agents_own_address_reaches_that_agent(home, box, routed):
+def test_mail_routed_from_a_roles_own_address_reaches_that_role(home, box, routed):
     """With the header Google adds when it reroutes, or with only the To line it leaves alone."""
     l = make(home)
     headers = [h for h in s.DEFAULT_SENDER if h["name"].lower() not in ("to", "delivered-to")] + s.h(To="growth-lead@example.com")
     l.fake.put("n1", routed + headers + s.h(Subject="Do this"), ["INBOX"])
     l.sweep_mailbox(box)
-    item = only_item()
-    assert item["agent_id"] == "growth-lead" and item["folder"].endswith("pods/growth/lead")
+    assert only_item()["to"] == "growth-lead"
 
 
 def test_an_agents_own_login_is_checked_by_its_login_alone(home, monkeypatch):
@@ -598,7 +618,7 @@ def test_a_setting_changed_while_it_runs_takes_effect_at_the_next_sweep(home):
     l.next_login_check = float("inf")
     path = config.ROOT / "config.json"
     cfg = json.loads(path.read_text())
-    cfg["mailboxes"]["money"] = {"address": "ledger@example.com", "agent_id": "cfo-specialist", "folder": str(home / "brain")}
+    cfg["mailboxes"]["money"] = {"address": "ledger@example.com", "role": "cfo"}
     path.write_text(json.dumps(cfg))
     l.sweep()
     assert "money" in {b["account"] for b in l.boxes}

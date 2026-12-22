@@ -8,14 +8,13 @@
   "agent_domain": "example.com",
   "default_account": "sam",
   "owner_accounts": {"sam": null, "side-business": "sam+agent@example.org"},
-  "start_command": "aim claude run opus",
-  "agent_repos": ["~/workspace/brain"],
   "folders": [
     {"path": "~", "account": "chief", "to": "sam@example.com"},
     {"path": "~/workspace/side-business", "account": "side-business", "to": "sam@example.org"}
   ],
   "mailboxes": {
-    "chief": {"folder": "~/workspace/brain"},
-    "side-business": {"address": "sam+agent@example.org", "own_mailbox": true, "folder": "~/workspace/side-business"}
+    "chief": {"role": "chief-of-staff"},
+    "money": {"address": "ledger@example.com", "role": "cfo"},
+    "side-business": {"address": "sam+agent@example.org", "own_mailbox": true, "role": "side-business-lead"}
   }
 }

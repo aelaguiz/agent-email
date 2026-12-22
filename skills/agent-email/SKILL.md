@@ -5,7 +5,7 @@ description: "Email the owner from this session, in a shape that reads on his ph
 
 # Agent email
 
-Email is a conversation with the owner, not a one-way report. Anything you send him, he can answer from his phone, and his answer comes back to you: to this session, even if it has closed by then, or, for a pod member, to whatever session runs in its tab. He is usually between other things, he can't see your terminal, and he takes silence to mean it's handled. So when he writes, treat it as him talking to you right now, and answer where he'll see it.
+Email is a conversation with the owner, not a one-way report. Anything you send him, he can answer from his phone, and his answer comes back to you: to whoever is in your role when it arrives, or, for a session a person started, to this session, even if it has closed by then. He is usually between other things, he can't see your terminal, and he takes silence to mean it's handled. So when he writes, treat it as him talking to you right now, and answer where he'll see it.
 
 When and why to email him is your repository's call, and how to write to him in general is in your global writing instructions. This skill adds what is particular to an email, and the mechanics.
 
@@ -51,7 +51,7 @@ Write the body in light Markdown: paragraphs, `- ` bullets, `1.` numbered lists,
 
 `--for` says what he will do with the email: `asked` (he asked for it by email, you are answering in his thread, or you are putting right something you sent that he would act on), `read` (a deck for something he would reshape; where your repository uses a shared record, mark the item as waiting on him there as your pod skill directs) or `problem`. Run the command without it to see the choices, the two that aren't emails included.
 
-The command works out your address and his from who you are, and puts your name on the sender line. Most agents send from a shared mailbox, because an agent's own Google login is a login, not an inbox; mail to your own address still reaches you, through that mailbox. `agent-email whoami` shows what it chose. Add `--to` only when your repository's rules send this one somewhere else, such as a team list.
+The command works out your address and his from who you are, and puts your name on the sender line. Most roles send from a shared mailbox, because a role's own Google login is a login, not an inbox; mail to your role's address still reaches you, through that mailbox. `agent-email whoami` shows what it chose. Add `--to` only when your repository's rules send this one somewhere else, such as a team list.
 
 Internal and owner emails use your default mailbox automatically. Any approved send with an external recipient (`--to` or `--cc` outside `owner_addresses` and `internal_domains`) requires an explicit `--from <approved-address>` (external sends never default to an unrouted agent mailbox). Look up the address with `pd route "<topic>" --lane external_correspondence` and pass `--route-topic "<topic>"` so `agent-email send` verifies `--from` against the live route (or pass `--override-reason "<why>"` when overriding the routed default). In a non-default company workspace (such as Cratejoy's `~/.agent-email/cratejoy`), set `AGENT_EMAIL_HOME` to that workspace path so `agent-email` and its `gws-*` calls use that workspace's accounts and settings.
 
@@ -99,8 +99,8 @@ If an email sits unread or unanswered for 15 minutes, he gets a note saying so, 
 
 ## Other things you may run into
 
-- **The notice says this session didn't send the email.** He replied to something from before this system, or from a script, and it reached you as that mailbox's agent. Read it with `--full` to see what he was answering.
-- **It's another agent's.** A reply can reopen the session that sent the email after the work has moved. If he asks what you meant, answer him. If his question or request belongs to another agent, hand the email to them with `agent-email handoff EM-1a14d0ee <agent name>` and leave the answer to them. Use their registered agent name. They get it as their own mail and answer in his thread, so his next reply goes to them too. Delivery to a pod member can wait for its tab to be running. Pasting his words into another agent's session loses all that: its answer starts a new thread, and he gets two agents' notes about one email.
+- **The notice says this session didn't send the email.** He replied to something from before this system, or from a script, and it reached you because that mailbox is your role's. Read it with `--full` to see what he was answering.
+- **It's another role's.** A reply can arrive after the work has moved. If he asks what you meant, answer him. If his question or request belongs to another role, hand the email over with `agent-email handoff EM-1a14d0ee <role address>` (`pd role` lists them) and leave the answer to whoever is in it. They get it as their own mail and answer in his thread, so his next reply goes to them too. It waits while nobody is in the role or its agent isn't running. Pasting his words into another agent's session loses all that: its answer starts a new thread, and he gets two agents' notes about one email.
 - **The notice says another agent handed it to you.** It's yours now: read it with `--full`, act, and answer as you would any email of his.
 - **A new email rather than a reply.** He wrote to your address, which is how he gives instructions by email. The same applies: it's him, read it, act, answer.
 - **Several emails waiting.** One `agent-email read` shows them all. `agent-email inbox` lists what's waiting.

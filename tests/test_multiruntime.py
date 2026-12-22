@@ -3,7 +3,7 @@ from types import SimpleNamespace
 
 from approvals import router, transcripts
 
-from agent_email import cli, deliver, identity, listener, records
+from agent_email import cli, deliver, identity, listener, records, roles
 
 SID_A = "11111111-1111-4111-8111-111111111111"
 SID_B = "22222222-2222-4222-8222-222222222222"
@@ -77,31 +77,6 @@ def test_tell_session_confirms_real_notice_in_real_transcript(home, monkeypatch)
     assert router.already_delivered(item["reach"], "EM-real1", needle="agent-email read EM-real1") is True
 
 
-def test_running_session_prefers_claude_and_routes_non_claude_when_alone(home, monkeypatch):
-    folder = str(home / "brain/pods/growth/lead")
-    # One Claude session plus an interactive Antigravity session in the same folder still picks Claude.
-    monkeypatch.setattr(transcripts, "live_sessions", lambda rt: (
-        [(10, SID_A, folder)] if rt == "claude" else [(20, SID_B, folder)] if rt == "agy" else []
-    ))
-    assert deliver.running_session(folder) == ("claude", SID_A)
-
-    # Two Claude sessions stay ambiguous (None) and do not fall through to another runtime.
-    monkeypatch.setattr(transcripts, "live_sessions", lambda rt: (
-        [(10, SID_A, folder), (11, SID_B, folder)] if rt == "claude" else [(20, "s3", folder)] if rt == "agy" else []
-    ))
-    assert deliver.running_session(folder) is None
-
-    # Alone, a single Antigravity session gets new mail with runtime="agy".
-    monkeypatch.setattr(transcripts, "live_sessions", lambda rt: [(20, SID_B, folder)] if rt == "agy" else [])
-    assert deliver.running_session(folder) == ("agy", SID_B)
-
-    records.save_inbound({"ref": "EM-agy1", "agent_id": "growth-lead", "folder": folder, "reach": None})
-    seen = {}
-    monkeypatch.setattr(deliver, "tell_session", lambda item, notice: (seen.update(reach=item["reach"]), router.Result("delivered", "ok"))[1])
-    res = deliver.deliver(records.load_inbound("EM-agy1"), "notice")
-    assert res.status == "delivered" and seen["reach"]["runtime"] == "agy" and seen["reach"]["session_id"] == SID_B
-
-
 def test_deliver_one_persists_moves_and_repoints_sent_even_on_retry(home, monkeypatch):
     folder = str(home / "brain/pods/growth/lead")
     old_reach = {"runtime": "codex", "session_id": SID_A, "cwd": folder, "herdr_session": "pods", "herdr_pane": "w1:p1",
@@ -110,7 +85,7 @@ def test_deliver_one_persists_moves_and_repoints_sent_even_on_retry(home, monkey
     records.save_inbound({
         "ref": "EM-m1", "gmail_id": "m1", "thread_id": "t1", "kind": "reply", "account": "chief",
         "mailbox": "chief@example.com", "subject": "Check", "reply_to": "owner@example.com",
-        "agent_id": "growth-lead", "folder": folder, "sent_id": "g1", "reach": dict(old_reach),
+        "to": None, "sent_id": "g1", "reach": dict(old_reach),
         "received_at": records.iso(), "attempts": 0, "next_try": records.iso(),
         "notified_at": None, "read_at": None, "answered_at": None, "warned": False,
     })
@@ -134,16 +109,19 @@ def test_deliver_one_persists_moves_and_repoints_sent_even_on_retry(home, monkey
     assert sent["reach"]["earlier_ids"] == [SID_A]
 
 
-def test_listener_and_cli_recognize_running_agy_and_codex_sessions(home, monkeypatch):
-    folder = home / "brain/pods/growth/lead"
-    monkeypatch.setattr(transcripts, "live_sessions",
-                        lambda rt: [(10, SID_A, str(folder))] if rt == "agy" else [])
-    assert cli.runs_here(str(folder)) is True
-
-    l = listener.Listener()
-    folders, accounts = l.agents_running_here()
-    assert str(folder.resolve()) in folders
-    assert "chief" in accounts
+def test_an_agents_session_is_found_by_its_own_number_and_its_companys_site(home, monkeypatch):
+    monkeypatch.undo()
+    env = {10: {"PD_OWNER_MEMBER": "M-2"}, 11: {"PD_OWNER_MEMBER": "M-3", "POD_DASHBOARD_URL": "https://other.test"}, 12: {}}
+    monkeypatch.setattr(transcripts, "live_sessions", lambda rt: [(10, SID_A, "/a"), (12, SID_B, "/a")] if rt == "agy" else
+                        [(11, SID_B, "/a")] if rt == "claude" else [])
+    monkeypatch.setattr(transcripts, "process_values", lambda pid, names: env[pid])
+    monkeypatch.setattr(router, "find_pane_for_pid", lambda pid: ("pods", "w1:p2") if pid == 10 else None)
+    s = {"pod_dashboard_url": None}
+    assert set(roles.sessions(s)) == {"M-2"}
+    assert set(roles.sessions({"pod_dashboard_url": "https://other.test/"})) == {"M-3"}
+    assert roles.reach("M-2", s) == ({"member": "M-2", "runtime": "agy", "session_id": SID_A, "cwd": "/a",
+                                     "herdr_session": "pods", "herdr_pane": "w1:p2"}, None)
+    assert roles.reach("M-3", s)[0] is None
 
 
 def test_repoint_switches_runtime_to_running_agy_session(home, monkeypatch):

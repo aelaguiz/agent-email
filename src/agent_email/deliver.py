@@ -1,20 +1,13 @@
-"""Telling a session it has email. Finding, resuming and typing into a session is approvals' code, which has already
-been through real use: a pod member is told in its tab, whatever session runs there, and never resumed or started
-anywhere else. This adds what approvals never needs: starting a new session for an agent that isn't a pod member."""
-import os
-import re
-import shlex
-import time
+"""Telling an agent it has email. Pod Base says who is in the role the email is for, and that agent is told in its own
+tab, on the machine where it runs. Finding, resuming and typing into a session is approvals' code, which has already
+been through real use."""
+import json
+import subprocess
 
 import approvals.config
-from approvals import pods, router, transcripts
+from approvals import router
 
-from . import config, records
-
-READY_SECONDS = 180
-CONFIRM_SECONDS = 90
-TRUST_PROMPT = "Yes, I trust this folder"
-RUNTIMES = ("claude", "codex", "agy")
+from . import config, records, roles
 
 
 def _use_our_settings():
@@ -35,7 +28,7 @@ def ensure_herdr(session):
 
 
 def tell_session(item, notice, *, resume=True):
-    """A reply to an email a session sent, or an agent with one running session: approvals' delivery does it all."""
+    """Type the notice into a session: approvals' delivery does it all."""
     _use_our_settings()
     if resume:
         ensure_herdr(herdr_session())
@@ -46,121 +39,55 @@ def tell_session(item, notice, *, resume=True):
                           needle=f"agent-email read {item['ref']}", resume=resume)
 
 
-def running_session(folder):
-    """The one session running in this folder as (runtime, session_id), or None if there are none or several.
-    Checks Claude first so an interactive Codex or Antigravity session in a Claude agent's folder never hides it."""
-    target = os.path.realpath(folder)
-    claude = list(dict.fromkeys(sid for _, sid, cwd in transcripts.live_sessions("claude")
-                                if cwd and os.path.realpath(cwd) == target))
-    if claude:
-        return ("claude", claude[0]) if len(claude) == 1 else None
-    found = {}
-    for runtime in ("codex", "agy"):
-        for _, sid, cwd in transcripts.live_sessions(runtime):
-            if cwd and os.path.realpath(cwd) == target and sid not in found:
-                found[sid] = runtime
-    if len(found) != 1:
-        return None
-    sid, runtime = next(iter(found.items()))
-    return runtime, sid
-
-
-def accept_trust(h, pane):
-    h.call("pane", "send-keys", pane, "Down", "Enter")
-
-
-def start_session(item, notice, sleep=time.sleep, clock=time.monotonic):
-    """A new session in the agent's folder, opened in its own workspace, with the notice as its first message."""
-    _use_our_settings()
-    session = herdr_session()
-    ensure_herdr(session)
-    h = router.Herdr(session)
-    folder = item["folder"]
-    label = f"email-{item.get('agent_id') or 'agent'}"[:40]
-    pane, tab, workspace = h.new_workspace(folder, label)
-    env_prefix = f"AGENT_EMAIL_HOME={shlex.quote(str(config.HOME))} " if config.workspace_name() is not None else ""
-    command = f"cd {shlex.quote(folder)} && {env_prefix}AGENT_ID={shlex.quote(item.get('agent_id') or '')} {config.settings()['start_command']}"
-    h.run_cmd(pane, command)
-    start = clock()
-    while clock() - start < READY_SECONDS:
-        sleep(3)
-        screen = h.read(pane, 15)
-        if TRUST_PROMPT in screen:      # a folder in the owner's config, on an account that hasn't opened it before
-            accept_trust(h, pane)
-            continue
-        sid = router._claude_sid_in_pane(h, pane)
-        if sid and "bypass permissions" in screen:
-            break
-    else:
-        h.close(pane)
-        return router.Result("retry", "the new session didn't come up")
-    # Saved before the notice goes in, so a retry uses this session rather than starting another.
-    records.update_inbound(item["ref"], reach={
-        "agent": item.get("agent_id"), "runtime": "claude", "session_id": sid, "cwd": folder, "herdr_session": session,
-        "herdr_workspace": workspace, "herdr_tab": tab, "herdr_pane": pane})
-    sleep(2)
-    h.send(pane, notice)
-    start = clock()
-    while clock() - start < CONFIRM_SECONDS:
-        if transcripts.contains(transcripts.transcript("claude", sid), item["ref"]):
-            return router.Result("delivered", "seen in the transcript")
-        sleep(3)
-    return router.Result("retry", "sent, but not seen in the transcript yet")
-
-
-def tell_inbound_seat(item, notice):
-    if config.machine()["name"] != item["inbound_seat_machine"]:
-        return router.Result("waiting", "its standing seat takes mail on another machine")
-    ref, folder = item["ref"], item["folder"]
-    if (reach := item.get("reach")) and router.already_delivered(reach, ref, needle=f"agent-email read {ref}"):
-        return router.Result("delivered", "already in the transcript")
-    if folder != os.path.realpath(folder) or not os.path.isdir(folder):
-        return router.Result("waiting", "its standing seat folder is unavailable")
-    sessions = {(runtime, sid, pid) for runtime in RUNTIMES for pid, sid, cwd in transcripts.live_sessions(runtime)
-                if cwd and os.path.realpath(cwd) == folder}
-    if len(sessions) != 1:
-        return router.Result("waiting", "its standing seat does not have one running session")
-    runtime, sid, pid = sessions.pop()
-    if not (location := router.find_pane_for_pid(pid)):
-        return router.Result("waiting", "couldn't find its standing seat's pane")
-    hs, pane = location
-    reach = {"agent": item["agent_id"], "runtime": runtime, "session_id": sid, "cwd": folder,
-             "herdr_session": hs, "herdr_pane": pane}
-    records.update_inbound(ref, reach=reach)
-    return tell_session({**item, "reach": reach}, notice, resume=False)
+def recipient(item, s):
+    """(name, the role's record if it is one, the agent it reaches now). A reply goes to the role its email was sent
+    from, so whoever is in it now gets it; an email no role sent goes back to the agent or the session that sent it."""
+    reach = item.get("reach") or {}
+    name = item.get("to") or reach.get("role")
+    if name and not roles.AGENT.fullmatch(name):
+        found = roles.role(name, s)
+        if found or item.get("to"):
+            return name, found, found and found["member"]
+    return name, None, item.get("to") or reach.get("member")
 
 
 def deliver(item, notice):
-    if item.get("inbound_seat_machine"):
-        return tell_inbound_seat(item, notice)
-    if item.get("reach"):
-        return tell_session(item, notice)
+    s = config.settings()
     try:
-        copies = pods.in_folder(item["folder"])
-    except pods.Unreadable as e:
-        return router.Result("retry", f"couldn't read who runs in its tab: {e}")
-    if copies is not None:
-        # A pod member's new email goes to the member in its tab, its first copy if it has several, and waits while
-        # nothing runs there: a session started anywhere else would be a second copy of it.
-        if not copies:
-            return router.Result("waiting", "nothing is running in its tab")
-        member_folder = os.path.basename(item["folder"].rstrip("/"))
-        first = next((c for c in copies if c[0].get("copy") == member_folder), None)
-        if first is None and any(re.fullmatch(rf"{re.escape(member_folder)}-\d+", c[0].get("copy") or "") for c in copies):
-            return router.Result("waiting", "first copy is not running in its tab")
-        seat, runtime, sid, pid = first or copies[0]
-        hs, pane = router.find_pane_for_pid(pid) or (None, None)
-        if not pane:
-            return router.Result("retry", "couldn't find the pane its tab holds")
-        records.update_inbound(item["ref"], reach={"agent": item.get("agent_id"), "runtime": runtime, "session_id": sid,
-                                                   "cwd": item["folder"], "herdr_session": hs, "herdr_pane": pane,
-                                                   "seat": dict(seat, herdr_session=hs)})
-        return tell_session({**item, "reach": records.load_inbound(item["ref"])["reach"]}, notice)
-    found = running_session(item["folder"])
-    if found:
-        runtime, sid = found
-        records.update_inbound(item["ref"], reach={"agent": item.get("agent_id"), "runtime": runtime, "session_id": sid,
-                                                   "cwd": item["folder"]})
-        item = {**item, "reach": records.load_inbound(item["ref"])["reach"]}
+        name, role, member = recipient(item, s)
+    except roles.Unreadable as e:
+        return router.Result("retry", str(e))
+    if not member and not role and item.get("reach"):
         return tell_session(item, notice)
-    return start_session(item, notice)
+    if not member:
+        return router.Result("waiting", f"nobody is in {name} now")
+    ref = item["ref"]
+    if (earlier := item.get("reach")) and router.already_delivered(earlier, ref, needle=f"agent-email read {ref}"):
+        return router.Result("delivered", "already in the transcript")
+    reach, why = roles.reach(member, s)
+    if not reach:
+        if machine := pass_on(item, member, s):
+            return router.Result("moved", f"{member} runs on {machine}")
+        return router.Result("waiting", why)
+    reach.update(role=role and role["address"], agent=(role or {}).get("name") or member)
+    records.update_inbound(ref, reach=reach)
+    # A Pod Base agent is only ever told in its own tab: a session started anywhere else would be a second copy of it.
+    return tell_session({**item, "reach": reach}, notice, resume=False)
+
+
+def pass_on(item, member, s):
+    """Give an email to the machine where its agent runs, by name, or None when it runs on none of the others."""
+    from .cli import remote_command
+    here = config.machine()["name"]
+    ssh = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10"]
+    for name, route in s["machines"].items():
+        if name == here:
+            continue
+        found = subprocess.run([*ssh, route, remote_command("running", member)], capture_output=True, text=True)
+        if found.stdout.strip() != "yes":
+            continue
+        sent = subprocess.run([*ssh, route, remote_command("adopt")], input=json.dumps(item), capture_output=True, text=True)
+        if sent.returncode == 0:
+            records.inbound_path(item["ref"]).unlink(missing_ok=True)
+            return name
+    return None

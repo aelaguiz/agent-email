@@ -8,34 +8,29 @@ from agent_email import cli, config, records
 from test_listener import box, make, only_item, reply, sent, listener
 
 
-@pytest.mark.parametrize("case", ["local", "remote", "unknown", "different-seat", "visible", "offline", "matched", "job", "other-owner", "direct", "early"])
+@pytest.mark.parametrize("case", ["local", "remote", "unknown", "visible", "offline", "matched", "other-role", "direct", "early"])
 def test_copies_require_an_exact_recorded_send(home, box, monkeypatch, capsys, case):
-    monkeypatch.delenv("PD_OWNER_SEAT", raising=False)
-    if case in ("job", "other-owner"):
-        monkeypatch.setenv("PD_OWNER_SEAT", "desk" if case == "job" else "elsewhere")
     settings = json.loads(config.CONFIG.read_text())
-    folder = str(home / "brain/desk")
     alias = "archive@example.com"
-    settings["mailboxes"]["desk"] = {
-        "folder": str(home / "brain/old"),
-        "inbound_seat": {"folder": folder, "agent_id": "desk", "machine": "m5", "copy_via": alias}}
+    settings["mailboxes"]["desk"] = {"role": "cfo", "copy_via": alias}
     settings["machines"] = {"m5": "sender"}
     config.CONFIG.write_text(json.dumps(settings))
     agent = make(home)
     outgoing = s.h(Message_ID="<unique@example.com>", To="support@outside.test")
     agent.fake.put("sent-id", outgoing)
     monkeypatch.setattr(cli, "Account", lambda *a: agent.fake)
-    monkeypatch.setattr(cli, "me_here", lambda: {"session_id": "run", "cwd": "/other" if case in ("different-seat", "job") else folder})
+    monkeypatch.setattr(cli.identity, "session", lambda: {"session_id": "run", "role": "growth-lead" if case == "other-role" else "cfo"})
     cli.cmd_record(SimpleNamespace(account="fc", kind="users drafts send",
                                    result=json.dumps({"message": {"id": "sent-id", "threadId": "external"}})))
     digest = records.load_sent("fc", "sent-id")["message_id_digest"]
-    cli.cmd_recorded_copy(SimpleNamespace(mailbox="desk", digest=digest))
+    cli.cmd_recorded_copy(SimpleNamespace(role="cfo", digest=digest))
     verdict = capsys.readouterr().out.strip()
-    assert verdict == ("no" if case in ("different-seat", "other-owner") else "yes")
+    assert verdict == ("no" if case == "other-role" else "yes")
     if case in ("remote", "offline"):
         agent.me = "other"
+        monkeypatch.setattr(records, "recorded_copy", lambda *a: False)
         def remote(args, **kwargs):
-            assert args[-1].endswith("recorded-copy desk " + digest)
+            assert args[-1].endswith("recorded-copy cfo " + digest)
             if case == "offline":
                 raise OSError
             return SimpleNamespace(returncode=0, stdout=verdict)
@@ -59,13 +54,13 @@ def test_copies_require_an_exact_recorded_send(home, box, monkeypatch, capsys, c
         records.write(records.sent_path("fc", "sent-id"), record)
     agent.fake.put("copy-id", headers if case in ("early", "direct") else reply("a@x", base=headers), ["INBOX"])
     agent.sweep_mailbox(box)
-    if case in ("local", "remote", "job", "early", "direct"):
+    if case in ("local", "remote", "early", "direct"):
         assert not list(records.all_inbound()) and not agent.fake.added
-        restarted = make(home)
+        restarted = make(home, "other" if case == "remote" else "m5")
         restarted.accounts[box["account"]] = agent.fake
         restarted.sweep_mailbox(box)
         assert not list(records.all_inbound())
     elif case == "matched":
         assert only_item()["reach"]["session_id"] == "s1"
     else:
-        assert only_item()["agent_id"] == "chief"
+        assert only_item()["to"] == ("cfo" if case == "direct" else "chief-of-staff")

@@ -1,45 +1,68 @@
-from unittest.mock import Mock
+"""Who an email is told to: whoever Pod Base says is in the role, in that agent's own tab."""
+from types import SimpleNamespace
 
-from agent_email import deliver
+import pytest
 
-
-def test_new_session_gets_its_own_labeled_workspace(monkeypatch):
-    h = Mock()
-    h.workspaces.return_value = ["existing-workspace"]
-    h.new_workspace.return_value = ("pane", "tab", "new-workspace")
-    h.read.return_value = "bypass permissions"
-    monkeypatch.setattr(deliver, "_use_our_settings", lambda: None)
-    monkeypatch.setattr(deliver, "herdr_session", lambda: "herdr")
-    monkeypatch.setattr(deliver, "ensure_herdr", lambda session: None)
-    monkeypatch.setattr(deliver.router, "Herdr", lambda session: h)
-    monkeypatch.setattr(deliver.router, "_claude_sid_in_pane", lambda h, pane: "session")
-    monkeypatch.setattr(deliver.config, "settings", lambda: {"start_command": "claude"})
-    monkeypatch.setattr(deliver.records, "update_inbound", lambda *args, **kwargs: None)
-    monkeypatch.setattr(deliver.transcripts, "transcript", lambda runtime, sid: "transcript")
-    monkeypatch.setattr(deliver.transcripts, "contains", lambda transcript, ref: True)
-
-    result = deliver.start_session({"folder": "/agent", "agent_id": "cfo", "ref": "EM-1"}, "notice",
-                                   sleep=lambda seconds: None, clock=lambda: 0)
-
-    assert result.status == "delivered"
-    h.new_workspace.assert_called_once_with("/agent", "email-cfo")
-    h.new_tab.assert_not_called()
+from agent_email import config, deliver, records, roles
+from approvals import router
 
 
-def test_a_pod_members_new_email_goes_to_its_tab_and_waits_while_nothing_runs_there(monkeypatch):
-    """A pod member is its tab (approvals' pods.py): never a new session beside it, never a chat in its folder."""
-    seat = {"pod_command": "/b/pod", "herdr_session": None, "pod": "growth", "copy": "lead"}
-    told, saved = [], {}
-    monkeypatch.setattr(deliver, "start_session", lambda item, notice: told.append("started"))
-    monkeypatch.setattr(deliver, "tell_session", lambda item, notice: told.append(item["reach"]) or "told")
-    monkeypatch.setattr(deliver.router, "find_pane_for_pid", lambda pid: ("pods", "w2:p1"))
-    monkeypatch.setattr(deliver.records, "update_inbound", lambda ref, reach: saved.update(reach))
-    monkeypatch.setattr(deliver.records, "load_inbound", lambda ref: {"reach": dict(saved)})
-    item = {"ref": "EM-1", "folder": "/b/pods/growth/lead", "agent_id": "growth-lead"}
-    monkeypatch.setattr(deliver.pods, "in_folder", lambda folder: [])
-    assert deliver.deliver(item, "notice").status == "waiting" and not told
-    monkeypatch.setattr(deliver.pods, "in_folder", lambda folder: [(dict(seat, copy="lead-2"), "claude", "s2", 12)])
-    assert deliver.deliver(item, "notice").status == "waiting" and not told
-    monkeypatch.setattr(deliver.pods, "in_folder", lambda folder: [(seat, "claude", "s1", 11), (dict(seat, copy="lead-2"), "claude", "s2", 12)])
-    assert deliver.deliver(item, "notice") == "told"
-    assert (told[0]["session_id"], told[0]["herdr_pane"], told[0]["seat"]) == ("s1", "w2:p1", dict(seat, herdr_session="pods"))
+@pytest.fixture
+def told(home, monkeypatch):
+    calls = []
+    monkeypatch.setattr(deliver, "tell_session", lambda item, notice, resume=True: calls.append((item["reach"], resume))
+                        or router.Result("delivered"))
+    monkeypatch.setattr(router, "already_delivered", lambda *a, **kw: False)
+    monkeypatch.setattr(roles, "reach", lambda member, s=None: ({"member": member, "session_id": f"s-{member}"}, None)
+                        if member in calls_here else (None, f"{member} has no session on this machine"))
+    return calls
+
+
+calls_here = {"M-1", "M-2", "M-9"}
+
+
+def email(**over):
+    item = {"ref": "EM-1", "to": None, "reach": None, **over}
+    records.save_inbound(item)
+    return item
+
+
+def in_role(monkeypatch, member):
+    monkeypatch.setattr(roles, "role", lambda name, s=None: {"address": name, "name": "Growth lead", "member": member})
+
+
+def test_mail_for_a_role_is_told_to_whoever_is_in_it_and_never_opens_a_session(told):
+    assert deliver.deliver(email(to="growth-lead"), "notice").status == "delivered"
+    assert told[0][0]["member"] == "M-2" and told[0][1] is False
+    assert records.load_inbound("EM-1")["reach"]["role"] == "growth-lead"
+
+
+def test_a_reply_to_a_roles_email_reaches_the_agent_in_that_role_now(told, monkeypatch):
+    in_role(monkeypatch, "M-9")
+    deliver.deliver(email(reach={"role": "growth-lead", "member": "M-2", "session_id": "gone"}), "notice")
+    assert told[0][0]["session_id"] == "s-M-9"
+
+
+def test_mail_for_a_vacant_role_waits(told, monkeypatch):
+    in_role(monkeypatch, None)
+    got = deliver.deliver(email(reach={"role": "growth-lead", "member": "M-2", "session_id": "old"}), "notice")
+    assert got.status == "waiting" and "growth-lead" in got.reason and not told
+
+
+def test_a_reply_to_an_email_no_role_sent_goes_back_to_its_session(told):
+    deliver.deliver(email(reach={"role": None, "member": None, "session_id": "s1"}), "notice")
+    assert told == [({"role": None, "member": None, "session_id": "s1"}, True)]
+
+
+def test_mail_follows_an_agent_to_the_machine_it_runs_on(told, home, monkeypatch):
+    monkeypatch.setattr(config, "settings", lambda: {"machines": {"m5": "me@m5", "studio": "me@studio"}})
+    in_role(monkeypatch, "M-7")
+    sent = []
+
+    def ssh(cmd, **kw):
+        sent.append(cmd[-1])
+        return SimpleNamespace(returncode=0, stdout="yes\n" if "running" in cmd[-1] else "", stderr="")
+    monkeypatch.setattr(deliver.subprocess, "run", ssh)
+    assert deliver.deliver(email(to="growth-lead"), "notice").status == "moved"
+    assert [c.split("agent-email ")[-1] for c in sent] == ["running M-7", "adopt"]
+    assert records.load_inbound("EM-1") is None and not told

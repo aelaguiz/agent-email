@@ -42,9 +42,7 @@ DEFAULTS = {
     "machine_off_minutes": 30,       # how long a reply waits on another machine before the owner hears why
     "warn_minutes": 15,              # how long an agent has to read and answer before the owner hears about it
     "herdr_session": "email",
-    "start_command": "aim claude run opus",
     "machines": {},
-    "agent_repos": [],
     "workspaces": [],
     "repo_root": None,
     "pod_homes_dir": None,
@@ -159,15 +157,8 @@ def _workspace_paths(s):
     """Configured filesystem roots belonging to a workspace (excluding bare ~ or / catch-alls)."""
     user_home = _resolved(Path.home())
     out = []
-    for key in ("workspaces", "repo_root", "pod_homes_dir", "agent_repos", "folders"):
+    for key in ("workspaces", "repo_root", "pod_homes_dir", "folders"):
         for raw in _iter_paths(s.get(key)):
-            real = _resolved(raw)
-            if real == user_home or real == Path(real.anchor):
-                continue
-            out.append((Path(os.path.abspath(os.path.expanduser(raw))), real))
-    for box in (s.get("mailboxes") or {}).values():
-        if isinstance(box, dict) and isinstance(box.get("folder"), str) and box["folder"].strip():
-            raw = box["folder"].strip()
             real = _resolved(raw)
             if real == user_home or real == Path(real.anchor):
                 continue
@@ -198,7 +189,7 @@ def _nearest_pod_toml(candidates):
 
 def choose(cwd=None, domain=None):
     """The workspace folder for a command: explicit AGENT_EMAIL_HOME if set, else the company workspace matching
-    domain or cwd (workspaces / repo_root / pod_homes_dir / agent_repos / folders / mailboxes / 3-level
+    domain or cwd (workspaces / repo_root / pod_homes_dir / folders / 3-level
     pod-homes/<workspace> / pod.toml / domain), else ROOT."""
     env_home = os.environ.get("AGENT_EMAIL_HOME")
     if env_home:
@@ -235,7 +226,7 @@ def choose(cwd=None, domain=None):
         domains = _workspace_domains(s)
         labels = names | _domain_labels(s)
 
-        # 1. Explicit configured roots (workspaces, repo_root, pod_homes_dir, agent_repos, folders, mailboxes).
+        # 1. Explicit configured roots (workspaces, repo_root, pod_homes_dir, folders).
         for raw_f, real_f in _workspace_paths(s):
             if _contains(real_here, real_f) and len(real_f.parts) > best_depth:
                 best, best_depth = h, len(real_f.parts)
@@ -271,7 +262,7 @@ def choose(cwd=None, domain=None):
 
     if best is not None:
         return best
-    # A pod seat working outside its company's folders (its own scratch folder, say) still belongs to the Pod Base
+    # An agent working outside its company's folders (its own scratch folder, say) still belongs to the Pod Base
     # site it was launched for.
     site = os.environ.get("POD_DASHBOARD_URL", "").strip().rstrip("/").lower()
     for h, s in subs if site else ():

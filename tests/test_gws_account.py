@@ -77,11 +77,11 @@ def test_bare_gws_is_the_owner_and_follows_the_profile(world):
     assert run(world, "gws", "drive", GWS_PROFILE="nope").returncode == 78
 
 
-POD = dict(PD_GWS_WORKSPACE="example", PD_GWS_SEAT="growth-lead", PD_GWS_ROLE="growth-lead", PD_GWS_VERSION="1")
+POD = dict(PD_GWS_WORKSPACE="example", PD_OWNER_SEAT="growth-lead")
 
 
 def assignments(world, **overrides):
-    data = dict(workspace="example", version="1", roles={"growth-lead": "growth-lead", "growth-special": "chief"})
+    data = dict(workspace="example", default="chief", roles={"growth-lead": "growth-lead"})
     (world / ".agent-email" / "gws-documents.json").write_text(json.dumps({**data, **overrides}))
 
 
@@ -99,31 +99,11 @@ def test_pod_documents_use_the_saved_grant_without_a_shortcut(world, service):
     assert ".adc-fallback-disabled" in actual and "GOOGLE_APPLICATION_CREDENTIALS=old" not in actual
 
 
-@pytest.mark.parametrize("seat,expected", [("growth-analyst", "growth-lead"), ("growth-special", "chief")])
-def test_pod_copy_inherits_role_unless_explicitly_assigned(world, seat, expected):
+@pytest.mark.parametrize("role,expected", [("growth-lead", "growth-lead"), ("pod-1127-review", "chief")])
+def test_documents_use_the_roles_login_or_the_companys_shared_one(world, role, expected):
     assignments(world)
-    env = {**POD, "PD_GWS_SEAT": seat, "PD_OWNER_SEAT": seat, "PD_OWNER_POD": "growth"}
-    p = run(world, "gws", "--pod-documents", **env)
-    assert json.loads(p.stdout) == dict(workspace="example", seat=seat, version="1", account=expected)
-    assert not (world / "called").exists()
-
-
-@pytest.mark.parametrize("roles,pod,expected", [
-    ({"growth-lead": "growth-lead"}, "POD-1127", "growth-lead"),
-    ({"growth-lead": "growth-lead", "pod-1127-job-lead": "chief"}, "POD-1127", "chief"),
-    ({"growth-lead": "growth-lead"}, "POD-1128", None),
-    ({}, "POD-1127", None),
-])
-def test_temporary_document_seat_preserves_identity_and_uses_approved_mapping(world, roles, pod, expected):
-    assignments(world, roles=roles)
-    seat = "pod-1127-job-lead"
-    env = {**POD, "PD_GWS_SEAT": seat, "PD_OWNER_SEAT": seat, "PD_OWNER_POD": pod, "PD_OWNER_MEMBER": "M-1983"}
-    result = run(world, "gws", "--pod-documents", **env)
-    if expected is None:
-        assert result.returncode == 78 and result.stderr
-    else:
-        assert result.returncode == 0, result.stderr
-        assert json.loads(result.stdout) == dict(workspace="example", seat=seat, version="1", account=expected)
+    p = run(world, "gws", "--pod-documents", **{**POD, "PD_OWNER_SEAT": role, "PD_OWNER_MEMBER": "M-1983"})
+    assert json.loads(p.stdout) == dict(workspace="example", role=role, account=expected)
     assert not (world / "called").exists()
 
 
@@ -132,7 +112,7 @@ def test_temporary_document_seat_preserves_identity_and_uses_approved_mapping(wo
     {"POD_INTERACTIVE_DEFAULT_SEAT": "growth-lead"},
     {"POD_INTERACTIVE_AS": "growth-lead", "PD_OWNER_SEAT": "growth-special"},
 ])
-def test_existing_seat_retains_identity_inside_another_checkout(world, legacy):
+def test_a_role_keeps_its_login_inside_another_checkout(world, legacy):
     assignments(world)
     other = world / ".agent-email" / "other"
     other.mkdir()
@@ -153,29 +133,14 @@ def test_interactive_home_opened_directly(world, monkeypatch):
     assert json.loads(run(world, "gws", "--pod-documents").stdout)["account"] == "growth-lead"
 
 
-def test_a_seat_the_map_does_not_name_uses_its_default(world):
-    assignments(world, roles={"growth-special": "chief"}, default="growth-lead")
-    for seat, expected in [("growth-lead", "growth-lead"), ("growth-special", "chief")]:
-        env = {**POD, "PD_GWS_SEAT": seat, "PD_GWS_ROLE": seat}
-        assert json.loads(run(world, "gws", "--pod-documents", **env).stdout)["account"] == expected
-
-
 @pytest.mark.parametrize("env,map_changes", [
     (POD, None),
-    (POD, {"roles": {}}),
-    (POD, {"version": "2"}),
     (POD, {"workspace": "other"}),
     (POD, {"roles": {"growth-lead": "fc"}}),
     (POD, {"roles": {"growth-lead": "not-installed"}}),
     (POD, {"roles": {"growth-lead": "../prohibited"}}),
-    ({"PD_GWS_WORKSPACE": "example"}, {}),
-    ({"PD_OWNER_POD": "growth"}, {}),
-    ({"PD_OWNER_SEAT": "growth-lead-2"}, {}),
-    ({**POD, "PD_OWNER_SEAT": "growth-special"}, {}),
-    ({**POD, "POD_INTERACTIVE_AS": "growth-special"}, {}),
-    ({**POD, "PD_OWNER_POD": "another"}, {}),
 ])
-def test_missing_or_conflicting_pod_setup_never_calls_google(world, env, map_changes):
+def test_a_broken_document_map_never_calls_google(world, env, map_changes):
     if map_changes is not None:
         assignments(world, **map_changes)
     p = run(world, "gws", "sheets", "spreadsheets", "batchUpdate", "--json", "UNIQUE_TEST_BODY_SHOULD_NEVER_LOG", **env)
@@ -321,7 +286,7 @@ def test_secondary_workspace_keeps_its_existing_route_until_configured(world, mo
     assert run(world, "gws", "sheets", **env).returncode == 0
     assert "gws-side-credentials.json" in (world / "env").read_text()
     (other / "gws-documents.json").write_text(json.dumps({
-        "workspace": "other", "version": "1", "roles": {"growth-lead": "chief"}}))
+        "workspace": "other", "default": "chief", "roles": {}}))
     p = run(world, "gws", "--pod-documents", **env)
     assert json.loads(p.stdout)["account"] == "chief"
 
@@ -341,23 +306,6 @@ def test_interactive_settings_serve_only_as_an_identity_hint(world):
     assert json.loads(run(world, "gws", "--pod-documents", **env).stdout)["account"] == "growth-lead"
     assert json.loads(run(world, "gws", "--pod-documents", POD_INTERACTIVE_AS="growth-special",
                           **env).stdout)["account"] == "chief"
-    assert run(world, "gws", "docs", PD_GWS_HOME="bad").returncode == 78
-
-
-def test_resolved_seat_takes_precedence_over_its_git_alias(world):
-    assignments(world)
-    env = dict(PD_OWNER_POD="growth", AGENT_ID="analyst", PD_OWNER_SEAT="analyst", **POD)
-    assert json.loads(run(world, "gws", "--pod-documents", **env).stdout)["account"] == "growth-lead"
-
-
-def test_legacy_aliases_use_the_registered_seat(world):
-    assignments(world, aliases={"analyst": "growth-lead", "outside-analyst": "growth-special"})
-    env = dict(PD_OWNER_POD="growth", AGENT_ID="analyst", PD_OWNER_SEAT="analyst")
-    info = json.loads(run(world, "gws", "--pod-documents", **env).stdout)
-    assert info["seat"] == "growth-lead" and info["account"] == "growth-lead"
-    assert run(world, "gws", "docs", **{**env, "PD_OWNER_POD": "other"}).returncode == 78
-    info = json.loads(run(world, "gws", "--pod-documents", PD_GWS_HOME="example/outside-analyst").stdout)
-    assert info["seat"] == "growth-special" and info["account"] == "chief"
 
 
 def test_document_check_requires_the_cli(world):
