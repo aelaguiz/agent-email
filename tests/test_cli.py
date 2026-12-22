@@ -251,3 +251,25 @@ def test_whoever_is_in_the_role_reads_what_an_earlier_session_was_told_of(home, 
         monkeypatch.setattr(cli.identity, "session", lambda me=me: me)
         cli.cmd_inbox(None)
         assert ("EM-r1" in capsys.readouterr().out) == sees
+
+
+def test_a_login_that_fails_once_passes_and_one_that_keeps_failing_is_named(monkeypatch):
+    tries = {}
+
+    class Login:
+        def __init__(self, name, settings):
+            self.name = name
+
+        def token(self):
+            tries[self.name] = tries.get(self.name, 0) + 1
+            if self.name == "broken" or self.name == "slow-once" and tries[self.name] == 1:
+                raise cli.GmailError("no answer")
+
+    monkeypatch.setattr(cli, "Account", Login)
+    monkeypatch.setattr(cli.config, "accounts", lambda s: ["broken", "fine", "slow-once"])
+    monkeypatch.setattr(cli.identity, "has_mailbox", lambda name, s: False)
+    monkeypatch.setattr(cli.identity, "address_of", lambda name, s: f"{name}@example.com")
+
+    assert [(row["account"], row["ok"]) for row in cli.check_accounts({})] == [
+        ("broken", False), ("fine", True), ("slow-once", True)]
+    assert tries == {"broken": 2, "fine": 1, "slow-once": 2}

@@ -5,6 +5,7 @@ import os
 import shlex
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from email.utils import getaddresses
 from pathlib import Path
 
@@ -503,18 +504,25 @@ def cmd_record(a):
             records.update_inbound(item["ref"], answered_at=records.iso())
 
 
+def check_account(name, s):
+    try:
+        if identity.has_mailbox(name, s):
+            address = Account(name, s).profile()["emailAddress"]
+        else:
+            Account(name, s).token()
+            address = identity.address_of(name, s)
+        return {"account": name, "address": address, "ok": True}
+    except (GmailError, KeyError, ValueError, OSError) as e:
+        return {"account": name, "address": None, "ok": False, "error": str(e)[:160]}
+
+
 def check_accounts(s):
-    rows = []
-    for name in config.accounts(s):
-        try:
-            if identity.has_mailbox(name, s):
-                rows.append({"account": name, "address": Account(name, s).profile()["emailAddress"], "ok": True})
-            else:
-                Account(name, s).token()
-                rows.append({"account": name, "address": identity.address_of(name, s), "ok": True})
-        except (GmailError, KeyError, ValueError, OSError) as e:
-            rows.append({"account": name, "address": None, "ok": False, "error": str(e)[:160]})
-    return rows
+    """Several logins at once, so one slow answer from Google holds up only itself. A login that fails is tried once
+    more: Google drops a request now and then, and a broken login fails both times."""
+    with ThreadPoolExecutor(8) as pool:
+        rows = list(pool.map(lambda name: check_account(name, s), config.accounts(s)))
+        again = pool.map(lambda row: row if row["ok"] else check_account(row["account"], s), rows)
+        return list(again)
 
 
 def cmd_accounts(a):
