@@ -58,6 +58,9 @@ install_service:
 			plist="$(HOME)/Library/LaunchAgents/$$label.plist"; \
 			new=$$(sed -e "s|@LABEL@|$$label|g" -e 's|@BIN@|$(BIN)|g' -e 's|@HOME@|$(HOME)|g' \
 			    -e "s|@AGENT_EMAIL_HOME@|$$home|g" -e 's|@PATH@|$(SERVICE_PATH)|g' launchd/listener.plist.in); \
+			if [ "$$(cat "$(HOME)/.config/launch-agents/session-type" 2>/dev/null)" = Background ]; then \
+				sh launchd/background.sh "$$label" "$$plist" "$$new" || exit 1; continue; \
+			fi; \
 			if launchctl print gui/$(UID)/$$label >/dev/null 2>&1 && [ "$$new" = "$$(cat "$$plist" 2>/dev/null)" ]; then \
 				launchctl kickstart -k gui/$(UID)/$$label; echo "service $$label restarted"; continue; \
 			fi; \
