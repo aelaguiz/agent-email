@@ -16,7 +16,7 @@ dev = [
 ]
 
 [package.metadata]
-requires-dist = [{ name = "approvals", git = "https://github.com/aelaguiz/agent-approvals?rev=b95e858c96aabe55c60b1bdcdd0a50a481ecbbba" }]
+requires-dist = [{ name = "approvals", git = "https://github.com/aelaguiz/agent-approvals?rev=a6ec6aa6e669218e99e5e9e4380a0a1a30f00b10" }]
 
 [package.metadata.requires-dev]
 dev = [{ name = "pytest", specifier = ">=8" }]
@@ -24,7 +24,7 @@ dev = [{ name = "pytest", specifier = ">=8" }]
 [[package]]
 name = "approvals"
 version = "0.1.0"
-source = { git = "https://github.com/aelaguiz/agent-approvals?rev=b95e858c96aabe55c60b1bdcdd0a50a481ecbbba#b95e858c96aabe55c60b1bdcdd0a50a481ecbbba" }
+source = { git = "https://github.com/aelaguiz/agent-approvals?rev=a6ec6aa6e669218e99e5e9e4380a0a1a30f00b10#a6ec6aa6e669218e99e5e9e4380a0a1a30f00b10" }
 dependencies = [
     { name = "pillow" },
     { name = "slack-sdk" },

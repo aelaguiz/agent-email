@@ -3,7 +3,7 @@ name = "agent-email"
 version = "0.1.0"
 description = "Email your coding agents: a reply tells the session that sent the email to read it, on any machine."
 requires-python = ">=3.12"
-dependencies = ["approvals @ git+https://github.com/aelaguiz/agent-approvals@b95e858c96aabe55c60b1bdcdd0a50a481ecbbba"]
+dependencies = ["approvals @ git+https://github.com/aelaguiz/agent-approvals@a6ec6aa6e669218e99e5e9e4380a0a1a30f00b10"]
 
 [project.scripts]
 agent-email = "agent_email.cli:main"
