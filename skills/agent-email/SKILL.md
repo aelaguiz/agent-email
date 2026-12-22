@@ -47,7 +47,7 @@ agent-email send --for <asked|read|problem> --subject "<the news, first words fi
 agent-email send --for asked --subject "..." --body "Posted at 4:02 pm, and it's live." -a report.pdf
 ```
 
-Write the body in light Markdown: paragraphs, `- ` bullets, `1.` numbered lists, `**bold**`, `[text](url)`, `## Small heading`, and a link alone on its line for a button. `--html` sends your own HTML instead. Either way the command sends a formatted email in the same shape, with your label on top and your name at the bottom, and never plain text, which the mail servers re-wrap at about 69 characters so that it breaks into ragged lines on his phone. Don't sign the email yourself.
+Write the body in light Markdown: paragraphs, `- ` bullets, `1.` numbered lists, `**bold**`, `[text](url)`, `## Small heading`, Markdown tables (four short columns at most fit a phone), and a link alone on its line for a button. `--html` sends your own HTML instead. Either way the command sends a formatted email in the same shape, with your label on top and your name at the bottom, and never plain text, which the mail servers re-wrap at about 69 characters so that it breaks into ragged lines on his phone. Don't sign the email yourself.
 
 `--for` says what he will do with the email: `asked` (he asked for it by email, you are answering in his thread, or you are putting right something you sent that he would act on), `read` (a deck for something he would reshape; where your repository uses a shared record, mark the item as waiting on him there as your pod skill directs) or `problem`. Run the command without it to see the choices, the two that aren't emails included.
 

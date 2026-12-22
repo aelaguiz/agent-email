@@ -12,6 +12,7 @@ P = "margin:0 0 12px"
 LIST = "margin:0 0 12px;padding-left:22px"
 LI = "margin:0 0 6px"
 HEAD = "margin:18px 0 6px;font-size:12px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:#5f6368"
+CELL = "padding:6px 10px 6px 0;border-bottom:1px solid #e3e5ea;text-align:left;vertical-align:top"
 BUTTON = ("display:inline-block;background:#1a73e8;color:#ffffff;text-decoration:none;border-radius:8px;"
           "padding:9px 14px;font-size:15px;font-weight:600;margin:0 8px 8px 0")
 # A label's color comes from its first word, so "Problem · fixed tonight" is red and "Update · nothing needs you" blue.
@@ -21,6 +22,7 @@ COLORS = [(("problem", "broken", "incident", "outage"), "#c62828"), (("retro", "
 
 BULLET = re.compile(r"^\s*[-*•]\s+")
 NUMBER = re.compile(r"^\s*\d+[.)]\s+")
+TABLE_RULE = re.compile(r"^\s*\|?(\s*:?-+:?\s*\|)+\s*(:?-+:?\s*)?$")     # the |---|---| line under a table's header
 LINK_ONLY = re.compile(r"^\s*\[([^\]]+)\]\((https?://[^)\s]+)\)\s*$")
 
 
@@ -39,6 +41,15 @@ def inline(text):
     return re.sub(r"\x00(\d+)\x00", lambda m: links[int(m.group(1))], t)
 
 
+def table(lines):
+    """A Markdown table as a real one: its header, the rule under it, then its rows."""
+    rows = [[c.strip().replace("\\|", "|") for c in re.split(r"(?<!\\)\|", re.sub(r"^\||(?<!\\)\|$", "", line.strip()))]
+            for line in lines[:1] + lines[2:]]
+    body = "".join("<tr>" + "".join(f'<{tag} style="{CELL}">{inline(c)}</{tag}>' for c in row) + "</tr>"
+                   for tag, row in zip(["th"] + ["td"] * len(rows), rows))
+    return f'<table style="border-collapse:collapse;font-size:14px;margin:0 0 12px">{body}</table>'
+
+
 def markdown(text):
     """Light Markdown to HTML. Lines inside a paragraph or a list item are joined, so text an agent wrapped by hand
     still flows on a phone."""
@@ -53,8 +64,14 @@ def markdown(text):
                 f'<a href="{html.escape(m.group(2))}" style="{BUTTON}">{inline(m.group(1))}</a>'
                 for m in (LINK_ONLY.match(line) for line in lines)) + "</p>")
             continue
-        runs = []   # (kind, [items]); kind is "p", "ul" or "ol"
-        for line in lines:
+        runs = []   # (kind, [items]); kind is "p", "ul", "ol" or "table"
+        for i, line in enumerate(lines):
+            if "|" in line and i + 1 < len(lines) and TABLE_RULE.match(lines[i + 1]):
+                runs.append(("table", [line]))
+                continue
+            if runs and runs[-1][0] == "table" and "|" in line:
+                runs[-1][1].append(line)
+                continue
             if line.lstrip().startswith("#"):
                 runs.append(("h", [line.lstrip("# ").strip()]))
                 continue
@@ -74,6 +91,8 @@ def markdown(text):
         for kind, items in runs:
             if kind == "h":
                 out.append(f'<p style="{HEAD}">{inline(items[0])}</p>')
+            elif kind == "table":
+                out.append(table(items))
             elif kind == "p":
                 out.append(f'<p style="{P}">{inline(" ".join(items))}</p>')
             else:

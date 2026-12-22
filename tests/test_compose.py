@@ -29,6 +29,14 @@ def test_a_heading_is_a_small_label_and_text_is_escaped():
     assert "##" not in tight and tight.count("text-transform:uppercase") == 2 and "<li" in tight
 
 
+def test_a_table_is_drawn_and_a_line_with_a_pipe_is_not():
+    out = compose.markdown("How it went:\n| What | Now | Before |\n|---|---:|---|\n"
+                           "| [Pages](https://example.com/p) | **12** | 9 |\n| Fixes | 3 | a \\| b |\n\nRead at 8 | noon.")
+    assert out.count("<tr>") == 3 and out.count("<th ") == 3 and out.count("<td ") == 6
+    assert "---" not in out and "<b>12</b>" in out and 'href="https://example.com/p"' in out and ">a | b</td>" in out
+    assert out.index("How it went:") < out.index("<table") and "Read at 8 | noon." in out.split("</table>")[1]
+
+
 def test_the_email_has_its_label_and_sign_off_and_keeps_html_it_is_given():
     out = compose.email("<p>Hello</p>", is_html=True, label="Problem · fixed tonight", signer="Core dev pod lead (agent)")
     assert "<p>Hello</p>" in out and "Problem · fixed tonight" in out and "#c62828" in out
