@@ -26,15 +26,23 @@ def _env(s):
     return {**os.environ, "POD_DASHBOARD_URL": site} if site else None
 
 
-def role(name, s=None):
-    """Pod Base's record of this role, or None when no role has this address."""
-    s = s or config.settings()
+def _pd_role(s, *name):
+    """What `pd role` answers, or None when it refused."""
     try:
-        done = subprocess.run(["pd", "role", name, "--json"], capture_output=True, text=True, timeout=30, env=_env(s))
-        answer = json.loads(done.stdout or done.stderr)
-    except (OSError, subprocess.SubprocessError, ValueError) as e:
-        raise Unreadable(f"couldn't read who is in {name} from Pod Base") from e
-    return None if done.returncode else answer
+        done = subprocess.run(["pd", "role", *name, "--json"], capture_output=True, text=True, timeout=30, env=_env(s))
+        return None if done.returncode else json.loads(done.stdout)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+
+
+def role(name, s=None):
+    """This role's address and name and the number of the agent in it, or None when no role has this address."""
+    s = s or config.settings()
+    if found := _pd_role(s, name):
+        return {"address": found["address"], "name": found["name"], "member": (found["holder"] or {}).get("id")}
+    if _pd_role(s) is None:   # it answers nothing at all, so this name may well be a role
+        raise Unreadable(f"couldn't read who is in {name} from Pod Base")
+    return None
 
 
 def holder(name, s=None):
