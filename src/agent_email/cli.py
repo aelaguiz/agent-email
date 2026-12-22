@@ -216,7 +216,7 @@ def check_for(a):
 def cmd_whoami(a):
     s = config.settings()
     me = identity.session()
-    account, address, to = identity.mailbox_for(me["role"], me["cwd"], s)
+    account, address, to = identity.mailbox_for(me["role"], me["cwd"], s, member=me["member"])
     print(f"Agent: {me['agent']}\nSends from: {address} (gws-{account})\nSends to: {to}")
 
 
@@ -224,7 +224,7 @@ def cmd_send(a):
     check_for(a)
     s = config.settings()
     me = identity.session()
-    account, address, to = identity.mailbox_for(me["role"], me["cwd"], s)
+    account, address, to = identity.mailbox_for(me["role"], me["cwd"], s, member=me["member"])
     routed_from = check_external_from_routing(a, s, to)
     send_from = routed_from or address
     args = [gws(account), "gmail", "+send", "--to", a.to or to, "--subject", compose.subject(a.subject),

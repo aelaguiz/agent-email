@@ -112,13 +112,20 @@ def has_mailbox(account, s):
     return account in s["mailboxes"] or account in s["owner_accounts"]
 
 
-def mailbox_for(role, cwd, s=None):
-    """(account, address, where his email goes). An agent sends from its role's own mailbox when the role has one, and
-    otherwise from its folder's shared mailbox under its own name."""
+def mailbox_for(role, cwd, s=None, *, member=None):
+    """(account, address, where his email goes). An agent sends from its role's own mailbox when the role has one and it
+    is in the role now, and otherwise from its folder's shared mailbox under its own name."""
     s = s or config.settings()
     rule = folder_rule(cwd, s)
     account = next((a for a, box in s["mailboxes"].items() if role and box["role"] == role
                     and a not in s["owner_accounts"] and config.grant_path(a, s).exists()), rule["account"])
+    if account != rule["account"] and member:
+        try:
+            inside = roles.holder(role, s) == member
+        except roles.Unreadable:
+            inside = False
+        if not inside:
+            account = rule["account"]
     return account, address_of(account, s), rule["to"]
 
 

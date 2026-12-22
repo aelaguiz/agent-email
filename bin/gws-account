@@ -187,21 +187,39 @@ def account_name(called_as, settings):
     die(f"gws-account: run this as gws-<account>, not {name}.")
 
 
+def in_role(role, settings):
+    """Whether the agent in this session is in the role now, as Pod Base answers. Someone's own session names no agent
+    (`PD_OWNER_MEMBER`) and is left alone."""
+    member = os.environ.get("PD_OWNER_MEMBER")
+    if not member:
+        return True
+    site = settings.get("pod_dashboard_url")
+    try:
+        done = subprocess.run(["pd", "role", role, "--json"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL, timeout=30, env=dict(os.environ, POD_DASHBOARD_URL=site) if site else None)
+        return done.returncode == 0 and (json.loads(done.stdout)["holder"] or {}).get("id") == member
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return False
+
+
+def require_role(account, settings):
+    """A role's own mailbox sends only for whoever is in the role now. A folder's shared mailbox sends for every agent."""
+    role = ((settings.get("mailboxes") or {}).get(account) or {}).get("role")
+    shared = {folder.get("account") for folder in settings.get("folders") or []}
+    if role and account not in shared and account not in (settings.get("owner_accounts") or {}) and not in_role(role, settings):
+        die(f"gws-{account} sends for whoever is in {role}, and Pod Base doesn't say that's you now. `pd role {role}` shows who is. "
+            "Your own mail goes out with `agent-email send`.")
+
+
 def document_context():
-    """Which login a Pod Base agent's documents use: its role's, by the role's address the launcher gave it, or the
-    company's shared one. None outside a Pod Base session. Read on each call, so nothing here remembers an agent."""
+    """Which login a Pod Base agent's documents use: its role's, by the role's address the launcher gave it, while it is
+    in that role, or the company's shared one. None outside a Pod Base session."""
     env = os.environ
     home_slug, _, home_role = env.get("PD_GWS_HOME", "").partition("/")
     slug = env.get("PD_GWS_WORKSPACE") or home_slug
     role = env.get("POD_INTERACTIVE_AS") or env.get("POD_INTERACTIVE_DEFAULT_SEAT") or env.get("PD_OWNER_SEAT") or home_role
     if not role:
-        # An agent opened directly at its interactive home can lack launch variables.
-        root = os.path.expanduser(env.get("POD_INTERACT_DIR") or "~/pod-interact")
-        path = os.path.relpath(os.getcwd(), root).split(os.sep)
-        if len(path) < 3 or path[0] == ".." or not os.path.isfile(os.path.join(root, *path[:3], "AGENTS.md")):
-            return None
-        slug, pod, folder = path[:3]
-        role = pod + "-" + folder
+        return None
     # Resolve from the launch workspace rather than a helper's current checkout.
     if slug:
         sub = os.path.join(ROOT, slug)
@@ -215,7 +233,9 @@ def document_context():
     mapping = load(workspace, "gws-documents.json")
     if slug and mapping["workspace"] != slug:
         die(f"gws: {workspace} holds the document logins of {mapping['workspace']}, not {slug}. Check the pod launcher.")
-    account = mapping["roles"].get(role, mapping["default"])
+    account = mapping["roles"].get(role)
+    if not account or not in_role(role, load(workspace, "config.json")):
+        account = mapping["default"]
     return workspace, {"workspace": mapping["workspace"], "role": role, "account": account}
 
 
@@ -398,6 +418,7 @@ def main():
     kind = send_kind(args)
     if not kind:
         os.execve(real, [real] + args, env)
+    require_role(account, settings)
     done = subprocess.run([real] + args + sender_flag(args, account, settings), stdout=subprocess.PIPE, env=env)
     sys.stdout.buffer.write(done.stdout)
     sys.stdout.buffer.flush()

@@ -55,7 +55,7 @@ def test_an_email_with_an_allowed_purpose_sends_as_before(purpose, home, monkeyp
         calls.append((args, kwargs))
         return SimpleNamespace(returncode=0)
 
-    monkeypatch.setattr(cli.identity, "session", lambda: {"role": "growth-lead", "cwd": str(home / "brain")})
+    monkeypatch.setattr(cli.identity, "session", lambda: {"member": "M-2", "role": "growth-lead", "cwd": str(home / "brain")})
     monkeypatch.setattr(cli.subprocess, "run", run)
     monkeypatch.setenv("GIT_AUTHOR_NAME", "Growth lead")
     monkeypatch.setattr(cli.sys, "argv", ["agent-email", "send", "--for", purpose, "--subject", "News",

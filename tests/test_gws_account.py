@@ -26,6 +26,10 @@ def world(tmp_path):
     rec = tmp_path / ".local" / "bin" / "agent-email"
     rec.write_text('#!/bin/sh\necho "$@" > "$HOME/recorded"\n')
     rec.chmod(0o755)
+    # Pod Base's answer: M-1983 is in every role.
+    pd = tmp_path / ".local" / "bin" / "pd"
+    pd.write_text('#!/bin/sh\necho \'{"holder":{"id":"M-1983"}}\'\n')
+    pd.chmod(0o755)
     (root / "config.json").write_text(json.dumps({
         "grants_dir": str(grants), "agent_domain": "example.com",
         "owner_addresses": ["owner@example.com", "owner@example.org"], "default_account": "fc",
@@ -39,7 +43,7 @@ def world(tmp_path):
 
 
 def run(world, name, *args, text=True, **env):
-    full = {"HOME": str(world), "PATH": os.environ["PATH"], "AGENT_EMAIL_HOME": str(world / ".agent-email"), **env}
+    full = {"HOME": str(world), "PATH": f"{world}/.local/bin:" + os.environ["PATH"], "AGENT_EMAIL_HOME": str(world / ".agent-email"), **env}
     return subprocess.run([PYTHON, str(world / "bin" / name), *args], env=full, capture_output=True, text=text,
                           stdin=subprocess.DEVNULL)
 
@@ -107,6 +111,18 @@ def test_documents_use_the_roles_login_or_the_companys_shared_one(world, role, e
     assert not (world / "called").exists()
 
 
+def test_a_former_holder_uses_the_shared_login_and_cannot_send_from_the_roles_mailbox(world):
+    assignments(world)
+    settings = json.loads((world / ".agent-email" / "config.json").read_text())
+    settings["mailboxes"]["growth-lead"] = {"role": "growth-lead"}
+    (world / ".agent-email" / "config.json").write_text(json.dumps(settings))
+    send = ("gmail", "+send", "--to", "a@b.c")
+    for member, login, code in (("M-1983", "growth-lead", 0), ("M-7", "chief", 78)):
+        env = session(**POD, PD_OWNER_MEMBER=member)
+        assert json.loads(run(world, "gws", "--pod-documents", **env).stdout)["account"] == login
+        assert run(world, "gws-growth-lead", *send, **env).returncode == code
+
+
 @pytest.mark.parametrize("legacy", [
     {"PD_OWNER_SEAT": "growth-lead", "PD_OWNER_POD": "growth"},
     {"POD_INTERACTIVE_DEFAULT_SEAT": "growth-lead"},
@@ -122,15 +138,6 @@ def test_a_role_keeps_its_login_inside_another_checkout(world, legacy):
                        env={"HOME": str(world), "PATH": os.environ["PATH"], **legacy}, capture_output=True)
     assert p.returncode == 0, p.stderr
     assert "gws-growth-lead-credentials.json" in (world / "env").read_text()
-
-
-def test_interactive_home_opened_directly(world, monkeypatch):
-    assignments(world)
-    here = world / "pod-interact" / "example" / "growth" / "lead"
-    here.mkdir(parents=True)
-    (here / "AGENTS.md").touch()
-    monkeypatch.chdir(here)
-    assert json.loads(run(world, "gws", "--pod-documents").stdout)["account"] == "growth-lead"
 
 
 @pytest.mark.parametrize("env,map_changes", [

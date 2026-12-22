@@ -40,8 +40,8 @@ def test_the_email_has_its_label_and_sign_off_and_keeps_html_it_is_given():
 def test_every_send_goes_as_html_with_a_one_line_subject(monkeypatch):
     sent = {}
     monkeypatch.setattr(cli.config, "settings", lambda: {})
-    monkeypatch.setattr(cli.identity, "session", lambda: {"role": "growth-lead", "cwd": "/x", "agent": "Growth pod lead"})
-    monkeypatch.setattr(cli.identity, "mailbox_for", lambda *a: ("chief", "chief@example.com", "owner@example.com"))
+    monkeypatch.setattr(cli.identity, "session", lambda: {"member": "M-2", "role": "growth-lead", "cwd": "/x", "agent": "Growth pod lead"})
+    monkeypatch.setattr(cli.identity, "mailbox_for", lambda *a, **k: ("chief", "chief@example.com", "owner@example.com"))
     monkeypatch.setattr(cli.subprocess, "run", lambda args, **k: sent.setdefault("args", args) and SimpleNamespace(returncode=0))
     monkeypatch.delenv("GIT_AUTHOR_NAME", raising=False)
     a = SimpleNamespace(subject="Team deck ready:\n\t51 things shipped", to=None, cc=None, attach=None,

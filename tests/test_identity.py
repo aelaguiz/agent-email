@@ -14,6 +14,8 @@ def test_a_role_sends_from_the_mailbox_that_names_it(home):
     path.write_text(json.dumps(s))
     (home / "grants" / "gws-money-credentials.json").write_text("{}")
     assert identity.mailbox_for("cfo", str(home / "brain"))[:2] == ("money", "ledger@example.com")
+    assert identity.mailbox_for("cfo", str(home / "brain"), member="M-3")[0] == "money"
+    assert identity.mailbox_for("cfo", str(home / "brain"), member="M-9")[0] == "chief"
     assert identity.role_for_address("ledger@example.com", s) == "cfo"
 
 
