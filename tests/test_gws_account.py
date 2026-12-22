@@ -123,6 +123,35 @@ def test_a_former_holder_uses_the_shared_login_and_cannot_send_from_the_roles_ma
         assert run(world, "gws-growth-lead", *send, **env).returncode == code
 
 
+def test_an_unreachable_pod_base_leaves_the_last_answer_standing(world):
+    assignments(world)
+    settings = json.loads((world / ".agent-email" / "config.json").read_text())
+    settings["mailboxes"]["growth-lead"] = {"role": "growth-lead"}
+    (world / ".agent-email" / "config.json").write_text(json.dumps(settings))
+    pd, up = world / ".local" / "bin" / "pd", (world / ".local" / "bin" / "pd").read_text()
+
+    def works(member):
+        env = session(**POD, PD_OWNER_MEMBER=member)
+        login = json.loads(run(world, "gws", "--pod-documents", **env).stdout)["account"]
+        sent = run(world, "gws-growth-lead", "gmail", "+send", "--to", "a@b.c", **env).returncode
+        assert (login, sent) in (("growth-lead", 0), ("chief", 78))
+        return sent == 0
+
+    down = "#!/bin/sh\necho \"pd: the record at https://pods.example didn't answer: refused\" >&2\nexit 2\n"
+    pd.write_text(down)
+    assert not works("M-1983")          # nothing was ever answered here
+    pd.write_text(up)
+    assert works("M-1983")
+    pd.write_text(down)
+    assert works("M-1983") and not works("M-7")
+    pd.write_text("#!/bin/sh\necho 'growth-lead is not a role.' >&2\nexit 2\n")
+    assert not works("M-1983")          # it answered, and refused
+    pd.write_text("#!/bin/sh\necho '{\"holder\":{\"id\":\"M-7\"}}'\n")
+    assert not works("M-1983")
+    pd.write_text(down)
+    assert works("M-7") and not works("M-1983")
+
+
 @pytest.mark.parametrize("legacy", [
     {"PD_OWNER_SEAT": "growth-lead", "PD_OWNER_POD": "growth"},
     {"POD_INTERACTIVE_DEFAULT_SEAT": "growth-lead"},

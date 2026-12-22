@@ -22,6 +22,9 @@ INTERNAL_DIRS = ("sent", "inbound", "inbox", "logs", "approvals-settings")
 GENERIC_NAMES = ("Claude (agent)", "Codex (agent)", "Antigravity (agent)", "Unnamed (agent)")
 HELPERS = ("+send", "+reply", "+reply-all", "+forward")
 SETUP_COMMANDS = ("login", "logout", "setup")
+# What `pd` prints when Pod Base, or what stands in front of it, is down. Its refusals say none of this.
+UNREACHABLE = re.compile(r"did(n't| not) answer|did not get a response|(HTTP|error code:)\s*5\d\d"
+                         r"|dashboard failed on this|Bad Gateway|Service Unavailable|Gateway Time-?out", re.I)
 
 
 def die(message):
@@ -187,26 +190,51 @@ def account_name(called_as, settings):
     die(f"gws-account: run this as gws-<account>, not {name}.")
 
 
-def in_role(role, settings):
-    """Whether the agent in this session is in the role now, as Pod Base answers. Someone's own session names no agent
-    (`PD_OWNER_MEMBER`) and is left alone."""
+def in_role(role, settings, workspace):
+    """Whether the agent in this session is in the role now, as Pod Base answers; its last answer on this machine when it
+    can't be reached. Someone's own session names no agent (`PD_OWNER_MEMBER`) and is left alone."""
     member = os.environ.get("PD_OWNER_MEMBER")
     if not member:
         return True
     site = settings.get("pod_dashboard_url")
+    kept = os.path.join(workspace, "role-holders", role + ".json")
     try:
         done = subprocess.run(["pd", "role", role, "--json"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                              stderr=subprocess.DEVNULL, timeout=30, env=dict(os.environ, POD_DASHBOARD_URL=site) if site else None)
-        return done.returncode == 0 and (json.loads(done.stdout)["holder"] or {}).get("id") == member
-    except (OSError, subprocess.SubprocessError, ValueError):
+                              stderr=subprocess.PIPE, timeout=10, env=dict(os.environ, POD_DASHBOARD_URL=site) if site else None)
+        if done.returncode == 0:
+            holder = (json.loads(done.stdout)["holder"] or {}).get("id")
+            keep(kept, {"holder": holder})
+            return holder == member
+        if not UNREACHABLE.search(done.stderr.decode("utf-8", "replace")):
+            return False  # Pod Base answered, and refused.
+    except (OSError, subprocess.SubprocessError):
+        pass
+    except ValueError:
+        return False
+    try:
+        with open(kept) as f:
+            return json.load(f)["holder"] == member
+    except (OSError, ValueError):
         return False
 
 
-def require_role(account, settings):
+def keep(path, answer):
+    """Write the file whole. A folder this session can't write to never stops the command."""
+    try:
+        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+        part = f"{path}.{os.getpid()}"
+        with open(part, "w") as f:
+            json.dump(answer, f)
+        os.replace(part, path)
+    except OSError:
+        pass
+
+
+def require_role(account, settings, workspace):
     """A role's own mailbox sends only for whoever is in the role now. A folder's shared mailbox sends for every agent."""
     role = ((settings.get("mailboxes") or {}).get(account) or {}).get("role")
     shared = {folder.get("account") for folder in settings.get("folders") or []}
-    if role and account not in shared and account not in (settings.get("owner_accounts") or {}) and not in_role(role, settings):
+    if role and account not in shared and account not in (settings.get("owner_accounts") or {}) and not in_role(role, settings, workspace):
         die(f"gws-{account} sends for whoever is in {role}, and Pod Base doesn't say that's you now. `pd role {role}` shows who is. "
             "Your own mail goes out with `agent-email send`.")
 
@@ -234,7 +262,7 @@ def document_context():
     if slug and mapping["workspace"] != slug:
         die(f"gws: {workspace} holds the document logins of {mapping['workspace']}, not {slug}. Check the pod launcher.")
     account = mapping["roles"].get(role)
-    if not account or not in_role(role, load(workspace, "config.json")):
+    if not account or not in_role(role, load(workspace, "config.json"), workspace):
         account = mapping["default"]
     return workspace, {"workspace": mapping["workspace"], "role": role, "account": account}
 
@@ -418,7 +446,7 @@ def main():
     kind = send_kind(args)
     if not kind:
         os.execve(real, [real] + args, env)
-    require_role(account, settings)
+    require_role(account, settings, workspace)
     done = subprocess.run([real] + args + sender_flag(args, account, settings), stdout=subprocess.PIPE, env=env)
     sys.stdout.buffer.write(done.stdout)
     sys.stdout.buffer.flush()
