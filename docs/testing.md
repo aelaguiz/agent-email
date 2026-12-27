@@ -10,6 +10,8 @@ The send and reply tests check that a missing `--for`, `--for yes` or `--for not
 
 Tests in `tests/test_recorded_copy.py` exercise the send recorder, an exact match from another mailbox, a missing match, an unavailable machine and a reply that belongs to the original sender.
 
+`tests/test_waits.py` stands in for Google and closes a mailbox: it is asked once, by the listener or a command, before or after a restart, until the time Google gave, while other mailboxes carry on.
+
 `tests/test_deliver.py` and `tests/test_listener.py` stand in for Pod Base and change who is in a role: mail and replies reach whoever is in it then, wait while nobody is or Pod Base doesn't answer, and move to the machine the agent runs on.
 
 ## Live scenarios

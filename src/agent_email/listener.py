@@ -17,8 +17,8 @@ import time
 from datetime import datetime, timedelta, timezone
 from email.utils import getaddresses
 
-from . import config, deliver, identity, records, roles, sender
-from .google import Account, GmailError
+from . import config, deliver, identity, records, roles, sender, waits
+from .google import Account, GmailError, GmailLimited
 
 log = logging.getLogger("agent-email")
 
@@ -106,6 +106,7 @@ class Listener:
         self.queue = queue.Queue()
         self.queued = set()
         self.next_login_check = 0
+        self.limited = {}           # mailboxes Google has closed, and until when, so each wait is logged once
         self.stop = threading.Event()
 
     def account(self, name):
@@ -137,6 +138,10 @@ class Listener:
         for box in self.watched():
             try:
                 self.sweep_mailbox(box)
+            except GmailLimited as e:
+                if self.limited.get(box["account"]) != e.until:
+                    self.limited[box["account"]] = e.until
+                    log.warning("%s: %s", box["address"], e)
             except (GmailError, roles.Unreadable) as e:
                 log.warning("%s: %s", box["address"], e)
             except Exception:       # one mailbox's trouble must never hold up the rest, or delivery after them
@@ -410,6 +415,8 @@ class Listener:
         for item in records.all_inbound():
             if item["warned"] or item["answered_at"] or not item["notified_at"]:
                 continue
+            if waits.until(item["account"]):        # the note goes from that mailbox, so it waits too
+                continue
             if not item["read_at"] and records.minutes_since(item["notified_at"]) >= limit:
                 text = f"Your email reached {self.who(item)} {limit} minutes ago, but it hasn't opened it yet."
             elif item["read_at"] and records.minutes_since(item["read_at"]) >= limit:
@@ -462,6 +469,8 @@ class Listener:
                 self.account(rec["account"]).add_label(rec["gmail_id"], FROM_LABEL + self.me)
                 rec["label_pending"] = False
                 records.write(records.sent_path(rec["account"], rec["gmail_id"]), rec)
+            except GmailLimited:
+                continue
             except GmailError as e:
                 log.warning("%s: label still failing: %s", rec.get("gmail_id"), e)
             except Exception:       # one bad label must never block queue_pending()

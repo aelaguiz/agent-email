@@ -11,8 +11,8 @@ from pathlib import Path
 
 from approvals import router, transcripts
 
-from . import compose, config, deliver, identity, message, records, roles, sender
-from .google import Account, GmailError
+from . import compose, config, deliver, identity, message, records, roles, sender, waits
+from .google import Account, GmailError, GmailLimited
 
 FROM_LABEL = "agent-email/from-"
 READ_LABEL = "agent-email/read"
@@ -504,6 +504,25 @@ def cmd_record(a):
             records.update_inbound(item["ref"], answered_at=records.iso())
 
 
+def cmd_hold(a):
+    """Called when Google refuses a mailbox: every machine leaves it alone until the time Google gave. A machine that
+    can't be reached finds out when it asks."""
+    waits.hold(a.account, a.until)
+    if a.here:
+        return
+    here = config.machine()["name"]
+
+    def tell(route):
+        try:
+            subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", route,
+                            remote_command("hold", "--here", a.account, a.until)], stdin=subprocess.DEVNULL,
+                           capture_output=True, timeout=30)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    with ThreadPoolExecutor(16) as pool:
+        list(pool.map(tell, [route for name, route in config.settings()["machines"].items() if name != here]))
+
+
 def check_account(name, s):
     try:
         if identity.has_mailbox(name, s):
@@ -512,6 +531,8 @@ def check_account(name, s):
             Account(name, s).token()
             address = identity.address_of(name, s)
         return {"account": name, "address": address, "ok": True}
+    except GmailLimited as e:
+        return {"account": name, "address": None, "ok": False, "limited": str(e)}
     except (GmailError, KeyError, ValueError, OSError) as e:
         return {"account": name, "address": None, "ok": False, "error": str(e)[:160]}
 
@@ -549,10 +570,12 @@ def cmd_accounts(a):
         cells, address = [], ""
         for m in machines:
             row = next((r for r in rows[m] if r["account"] == name), None)
-            cells.append(("ok" if row["ok"] else "FAILED") if row else "missing")
+            cells.append(("ok" if row["ok"] else "limited" if row.get("limited") else "FAILED") if row else "missing")
             address = address or (row or {}).get("address") or ""
         print(name.ljust(36) + address.ljust(44) + "  ".join(c.ljust(8) for c in cells))
-    bad = [r for got in rows.values() for r in got if not r["ok"]]
+    for told in sorted({r["limited"] for got in rows.values() for r in got if r.get("limited")}):
+        print(told)
+    bad = [r for got in rows.values() for r in got if not r["ok"] and not r.get("limited")]
     if bad:
         sys.exit(f"{len(bad)} login(s) failing.")
 
@@ -571,7 +594,9 @@ def cmd_doctor(a):
     for tool in ("herdr", "aim"):
         if subprocess.run(["sh", "-c", f"command -v {tool}"], capture_output=True).returncode:
             problems.append(f"{tool} isn't on the PATH")
-    broken = [r["account"] for r in check_accounts(s) if not r["ok"]]
+    rows = check_accounts(s)
+    problems += [r["limited"] for r in rows if r.get("limited")]
+    broken = [r["account"] for r in rows if not r["ok"] and not r.get("limited")]
     if broken:
         problems.append("logins failing: " + ", ".join(broken))
     for p in problems:
@@ -662,6 +687,11 @@ def main(argv=None):
     sub.add_parser("doctor", help="check this machine").set_defaults(fn=cmd_doctor)
     sub.add_parser("links", help="point the gws commands at gws-account").set_defaults(fn=cmd_links)
     sub.add_parser("listen", help="run the listener").set_defaults(fn=lambda a: __import__("agent_email.listener", fromlist=["main"]).main())
+    q = sub.add_parser("hold", help="leave a mailbox alone on every machine until the time Google gave")
+    q.add_argument("account")
+    q.add_argument("until", type=float, help="seconds since 1970")
+    q.add_argument("--here", action="store_true", help="this machine only (used between machines)")
+    q.set_defaults(fn=cmd_hold)
     q = sub.add_parser("record", help="called by gws-account after a send")
     q.add_argument("--account", required=True)
     q.add_argument("--kind", required=True)

@@ -7,7 +7,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from . import config
+from . import config, waits
 
 log = logging.getLogger("agent-email")
 API = "https://gmail.googleapis.com/gmail/v1/users/me"
@@ -16,6 +16,14 @@ TOKEN_URL = "https://oauth2.googleapis.com/token"
 
 class GmailError(RuntimeError):
     pass
+
+
+class GmailLimited(GmailError):
+    """Google is refusing this mailbox until a time it gave. The login is fine."""
+    def __init__(self, account, until):
+        super().__init__(f"Google is limiting {account}'s mailbox, so nothing asks it again before {waits.clock(until)}. "
+                         f"The login is fine.")
+        self.until = until
 
 
 def _request(req, timeout=30):
@@ -48,6 +56,8 @@ class Account:
         return self._token
 
     def call(self, method, path, params=None, body=None):
+        if end := waits.until(self.name):
+            raise GmailLimited(self.name, end)
         url = f"{API}/{path}"
         if params:
             url += "?" + urllib.parse.urlencode(params, doseq=True)
@@ -55,7 +65,14 @@ class Account:
         data = None
         if body is not None:
             data, headers["Content-Type"] = json.dumps(body).encode(), "application/json"
-        return _request(urllib.request.Request(url, data=data, headers=headers, method=method))
+        try:
+            return _request(urllib.request.Request(url, data=data, headers=headers, method=method))
+        except GmailError as e:
+            if not (end := waits.given(str(e))):
+                raise
+            waits.hold(self.name, end)
+            waits.tell_others(self.name, end)
+            raise GmailLimited(self.name, end) from None
 
     def profile(self):
         return self.call("GET", "profile")
