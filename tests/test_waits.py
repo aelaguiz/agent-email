@@ -91,6 +91,7 @@ def test_doctor_says_google_is_limiting_us_and_not_that_a_login_failed(gmail, mo
         cli.cmd_doctor(None)
     last = capsys.readouterr().out.strip().splitlines()[-1]
     assert last.startswith("PROBLEM: Google is limiting chief's mailbox") and "logins failing" not in last
+    assert ": 429 " in last      # how Pod Base's own check tells a limit from a failed login
 
 
 def test_the_machine_that_was_refused_tells_the_others_and_they_do_not_pass_it_on(home, monkeypatch):

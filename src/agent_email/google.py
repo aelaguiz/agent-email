@@ -21,8 +21,9 @@ class GmailError(RuntimeError):
 class GmailLimited(GmailError):
     """Google is refusing this mailbox until a time it gave. The login is fine."""
     def __init__(self, account, until):
-        super().__init__(f"Google is limiting {account}'s mailbox, so nothing asks it again before {waits.clock(until)}. "
-                         f"The login is fine.")
+        # Pod Base's health check tells a limit from a failed login by the ": 429 ".
+        super().__init__(f"Google is limiting {account}'s mailbox: 429 until {waits.clock(until)}, and nothing asks it "
+                         f"sooner. The login is fine.")
         self.until = until
 
 
