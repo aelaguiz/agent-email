@@ -76,6 +76,7 @@ agent-email inbox                                 # what's waiting
 agent-email accounts --fleet                      # every account, its address, and whether it works on each machine
 agent-email doctor                                # this machine's setup
 agent-email handoff EM-1a14d0ee area-cfo          # an email that is another role's
+agent-email hold chief 1798330424                # leave a mailbox alone on every machine until then (run for you when Google refuses one)
 agent-email repoint <old session> <new session>   # hands a fresh session the old one's replies; an agent Pod Base starts needs none
 ```
 

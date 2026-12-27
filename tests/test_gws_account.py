@@ -549,3 +549,30 @@ def test_seat_outside_its_folders_uses_the_workspace_of_its_pod_base_site(world)
                            capture_output=True, text=True, stdin=subprocess.DEVNULL)
         assert p.returncode == 0, p.stderr
         assert str(expected / "gws-side-credentials.json") in (world / "env").read_text()
+
+
+def closed(world, seconds):
+    folder = world / ".agent-email" / "google-waits"
+    folder.mkdir(exist_ok=True)
+    (folder / "chief.json").write_text(json.dumps({"until": time.time() + seconds}))
+
+
+@pytest.mark.parametrize("command", [("users", "messages", "list"), ("+send", "--to", "a@b.c")])
+def test_a_mailbox_google_closed_is_not_asked_until_its_time(world, command):
+    closed(world, 900)
+    p = run(world, "gws-chief", "gmail", *command)
+    assert p.returncode == 75 and "Google is limiting this mailbox" in p.stderr and not (world / "called").exists()
+    assert run(world, "gws-chief", "drive", "files", "list").returncode == 0      # only mail waits
+    closed(world, -1)
+    assert run(world, "gws-chief", "gmail", *command).returncode == 0
+    assert called(world).startswith("gmail")
+
+
+@pytest.mark.parametrize("command", [("users", "messages", "list"), ("+send", "--to", "a@b.c")])
+def test_a_refusal_is_passed_on_as_it_came_and_the_wait_is_kept(world, command):
+    (world / "bin" / "real-gws").write_text(
+        '#!/bin/sh\necho \'{"error":{"code":429}}\'\n'
+        'echo "error[api]: User-rate limit exceeded.  Retry after 2026-12-27T00:13:43.381Z" >&2\nexit 1\n')
+    p = run(world, "gws-chief", "gmail", *command)
+    assert p.returncode == 1 and '"code":429' in p.stdout and "Retry after" in p.stderr
+    assert wait_for_record(world).split() == ["hold", "chief", "1798330424.0"]

@@ -9,7 +9,7 @@
 | Listener | Watches mailboxes, checks the sender, works out which machine owns each email, and tells sessions to read | launchd or systemd service, one per machine |
 | Skill | Teaches agents to send and to hold a conversation by email | `skills/agent-email/` |
 
-Each machine keeps its own records in `~/.agent-email/`. Gmail is the only thing machines share.
+Each machine keeps its own records in `~/.agent-email/`. Gmail is the only thing machines share, apart from a few short messages over ssh: an email passed to the machine its agent runs on, and [a mailbox Google has closed](#when-google-closes-a-mailbox).
 
 ## Sending
 
@@ -17,7 +17,7 @@ Each machine keeps its own records in `~/.agent-email/`. Gmail is the only thing
 
 **The shape.** `agent-email send` and `reply` always send HTML, built by `compose.py` from the agent's light Markdown (or its own HTML): an optional label saying what kind of email it is, the body, and a sign-off with the sender's name. Plain text never goes out, because Gmail re-wraps it at about 69 characters on the way, so on a phone every line breaks twice (seen November 11, 2026 on every plain-text agent email in the owner's inbox). Lines inside a paragraph or list item are joined, a link alone on its line becomes a button, and the subject is collapsed to one line.
 
-A send (`gmail +send`, `+reply`, `+reply-all`, `+forward`, `users messages send`, `users drafts send`) runs as a child so `gws-account` can record the Gmail ID. Pod document commands also run as children so the wrapper can check their results. Other commands that pass the wrapper's checks, including drafts and dry runs, go straight to `gws` via `exec`.
+A send (`gmail +send`, `+reply`, `+reply-all`, `+forward`, `users messages send`, `users drafts send`) runs as a child so `gws-account` can record the Gmail ID. Pod document commands also run as children so the wrapper can check their results. So does any other Gmail command that asks Google something, so the wrapper can see a refusal. Everything else that passes the wrapper's checks, including dry runs and `+watch`, goes straight to `gws` via `exec`.
 
 After a send, it starts `agent-email record` detached. That writes a send record with what approvals' delivery code needs: runtime, session id, working folder and Herdr pane, all read from the session's own environment. It then adds the label `agent-email/from-<machine>` to the sent email. The email has already gone by then, so nothing here can fail a send. A label that fails is flagged in the record, and the listener retries it.
 
@@ -44,6 +44,14 @@ Every 30 seconds each listener runs one Gmail search per mailbox for mail from t
 The list of mailboxes is read again at every sweep, so a login added or removed while the listener runs is watched or dropped without a restart. A mailbox that fails is logged and skipped. Nothing about one mailbox may stop the sweep, because delivery comes after it: on the night of November 6 a login removed while the listener ran stopped every sweep at its mailbox, and for nine hours nothing on that machine was delivered.
 
 When a machine owns a reply, it writes the reply's record to disk first, then adds the `agent-email/received` label, then queues it. A restart finds pending records and queues them again.
+
+## When Google closes a mailbox
+
+A mailbox that is downloaded or used too much is refused with a 429 that says `Retry after <time>`, usually 15 minutes on, and asking sooner starts that wait over. The limit is the mailbox's, shared by every program on every machine. On December 26, 2026 one other program used up a day's downloads, and eleven listeners asking every 30 seconds helped keep the mailbox closed.
+
+So the time Google gives is kept in `~/.agent-email/google-waits/<account>.json`, and everything here reads it before asking: the listener, every `agent-email` command and `gws-<account> gmail` (which exits 75 and says when to try again). Being on disk, it survives a restart. It is for the whole machine, since two workspaces can hold the same login. The machine that was refused also tells every machine in `machines` over ssh (`agent-email hold`), because if each waited from its own refusal, the last one to ask would keep starting the wait over for the rest. A machine that can't be reached finds out by asking once.
+
+Other mailboxes, and Drive, Docs and Sheets, carry on. Mail keeps arriving at Google meanwhile and is picked up on the first pass afterward. A limit on sending alone, which Google marks `(Mail sending)`, stops nothing else. `agent-email doctor` and `accounts` say Google is limiting the mailbox, not that a login failed. Deleting the file ends a wait early on that machine.
 
 ## Telling the session
 
