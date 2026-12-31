@@ -22,22 +22,18 @@ He meets your email first as one row of his inbox, on a phone: your name, the fi
 - **Short is not cryptic** (keep it sized to the news). When one line is the whole news, one line is the email: "Posted at 4:02 pm, and it's live."
 - **Plain English, never bare IDs or version numbers.** Name what happened in plain product or business words; never put bare internal IDs or revision tags like `(PROC-149 v25)`, `PV-34`, or `ST-18058` in a subject, label, or sentence — put any record ID beside the plain name as a link, or behind the button. For report- or audit-shaped emails, run `$readable-reports` on the body before sending.
 
-Like this, as the file you'd pass with `--body-file` (`--label "Problem · 1 fixed tonight · 1 still open"`):
+Like this, as the file you'd pass with `--body-file`. He had asked, "Did the shorter sign-up help?" (`--label "Your question · sign-up"`):
 
 ```markdown
-**Three bugs got past QA's testing. Two reached users: one is fixed in tonight's release, and one is still open.** The third was caught before any build users have.
+**Yes. 61 of 100 new users finished the shorter sign-up last week, against 48 of 100 on the old one.** That is 2,140 users on the new one and 2,210 on the old, December 1 to 7.
 
-## What users hit
-- **The checkout screen froze for 7 seconds** when a user returned from an idle tab. It's on Android for half of users; tonight's release fixes it. [#10094](https://example.com/issues/10094)
-- **Session resume fails on a very slow connection,** during an active flow. Still open. [#10095](https://example.com/issues/10095)
+## Where the gain came from
+Almost all of it is the birthday question. One in eight used to stop there, and it's gone now.
 
-## Why QA missed them
-Each was tested on one path, not the one users take.
+## What didn't change
+As many of them came back the next day as before: 34 of 100, against 33.
 
-## What changes
-QA now tests background-to-foreground transitions while idle, and every entry path on a slow connection.
-
-[The full record](https://example.com/qa-23)
+[See both sign-ups side by side](https://example.com/sign-up)
 ```
 
 ## Sending
@@ -49,7 +45,7 @@ agent-email send --for asked --subject "..." --body "Posted at 4:02 pm, and it's
 
 Write the body in light Markdown: paragraphs, `- ` bullets, `1.` numbered lists, `**bold**`, `[text](url)`, `## Small heading`, Markdown tables (four short columns at most fit a phone), and a link alone on its line for a button. `--html` sends your own HTML instead. Either way the command sends a formatted email in the same shape, with your label on top and your name at the bottom, and never plain text, which the mail servers re-wrap at about 69 characters so that it breaks into ragged lines on his phone. Don't sign the email yourself.
 
-`--for` says what he will do with the email: `asked` (he asked for it by email, you are answering in his thread, or you are putting right something you sent that he would act on), `read` (a deck for something he would reshape; where your repository uses a shared record, mark the item as waiting on him there as your pod skill directs) or `problem`. Run the command without it to see the choices, the two that aren't emails included.
+`--for` says what he will do with the email: `asked` (he asked for it by email, you are answering in his thread, or you are putting right something you sent that he would act on), `read` (a deck for something he would reshape; if work waits on his answer, the deck goes on an approval card instead) or `problem`. Run the command without it to see the choices, the two that aren't emails included.
 
 The command works out your address and his from who you are, and puts your name on the sender line. Most roles send from a shared mailbox, because a role's own Google login is a login, not an inbox; mail to your role's address still reaches you, through that mailbox. `agent-email whoami` shows what it chose. Add `--to` only when your repository's rules send this one somewhere else, such as a team list.
 
